@@ -1,6 +1,14 @@
 import { config, isProductionConnected } from './src/config.js'
+import {
+  getAuthState,
+  loadPortalData,
+  signInParent,
+  signOutParent,
+  signUpParent,
+  submitParentApplication
+} from './src/supabaseClient.js'
 
-const courses = [
+let courses = [
   { id: 'cn1', title: '马立平中文 · 一年级', en: 'Ma Liping Chinese · Grade 1', cat: '中文', teacher: '申老师', time: '周一、周三 4:00-5:00 PM', term: '2026 秋季 · 12周', price: 420, seats: 4, color: 'sun', icon: '文', desc: '识字、阅读、故事表达与文化活动。', bookFee: 80 },
   { id: 'math2', title: '新加坡数学 · 二年级', en: 'Singapore Math · Grade 2', cat: '数学', teacher: '杨老师', time: '周二 4:15-5:15 PM', term: '2026 秋季 · 12周', price: 360, seats: 6, color: 'sage', icon: '∑', desc: '条形建模、逻辑推理与趣味数学挑战。', bookFee: 60 },
   { id: 'after5', title: '全周课后班', en: '5-Day Afterschool Program', cat: '课后班', teacher: '拾光教师团队', time: '周一至周五 3:00-6:00 PM', term: '按月续费', price: 780, seats: 3, color: 'terracotta', icon: '拾', desc: '学校接送、点心、作业辅导和拓展活动。', bookFee: 0 },
@@ -18,6 +26,9 @@ const S = {
   role: 'parent',
   page: 'home',
   thread: 'cn1',
+  authMode: 'login',
+  loading: isProductionConnected,
+  user: null,
   uploads: [],
   students: [
     { id: 'stu-allison', name: 'Allison Wang', grade: 'Grade 1', school: 'Cactus Ranch', birthdate: '2020-05-16' }
@@ -108,18 +119,24 @@ const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : con
 const courseById = (id) => courses.find((course) => course.id === id)
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
+const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
+const activeParentName = () => S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
+const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 
 const brand = () => `<div class="brand"><div class="brand-mark">⌁</div><div><strong>拾光中文学校</strong><span>Glimmer Grove Academy</span></div></div>`
 const head = (eyebrow, title, subtitle, action = '') => `<div class="page-header"><div><span class="eyebrow">${eyebrow}</span><h1>${title}</h1><p>${subtitle}</p></div>${action}</div>`
 const stat = (icon, label, value, note, color) => `<div class="stat-card"><div class="stat-icon ${color}">${icon}</div><div><span>${label}</span><strong>${value}</strong><small>${note}</small></div></div>`
 
 function shell() {
+  if (S.loading) return loadingScreen()
+  if (isProductionConnected && !S.user) return authScreen()
+
   return `<div class="app-shell">
     <aside class="sidebar">
       <div class="sidebar-head">${brand()}</div>
       <div class="env-card"><span>${modeLabel()}</span><strong>${payLabel()}</strong></div>
       <nav>${nav[S.role].map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span>${item[0] === 'messages' ? '<i>2</i>' : ''}</button>`).join('')}</nav>
-      <div class="sidebar-foot"><button data-toast="设置会在接入 Supabase Auth 后启用">⚙ 设置</button><button data-toast="演示账号已退出">↪ 退出演示</button></div>
+      <div class="sidebar-foot"><button data-toast="设置会在后续开放">⚙ 设置</button><button data-sign-out>↪ ${isProductionConnected ? '退出登录' : '退出演示'}</button></div>
     </aside>
     <main>
       <header class="topbar">
@@ -127,12 +144,36 @@ function shell() {
         <div class="top-title"><span>${labels[S.role]}</span><small>2026 秋季学期 · ${modeLabel()}</small></div>
         <div class="top-actions">
           <div class="role-switch">${Object.entries(labels).map(([role, label]) => `<button data-role="${role}" class="${S.role === role ? 'active' : ''}">${label}</button>`).join('')}</div>
-          <button class="icon-button bell">♢<i></i></button><div class="avatar">IW</div>
+          <button class="icon-button bell">♢<i></i></button><div class="avatar">${initials(activeParentName())}</div>
         </div>
       </header>
       <div class="page-wrap">${page()}</div>
     </main>
     <nav class="bottom-nav">${nav[S.role].map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span></button>`).join('')}</nav>
+  </div>`
+}
+
+function loadingScreen() {
+  return `<div class="auth-shell"><div class="auth-card"><div>${brand()}</div><h1>正在连接 Supabase...</h1><p>正在读取登录状态和申请数据。</p></div></div>`
+}
+
+function authScreen() {
+  const isSignup = S.authMode === 'signup'
+  return `<div class="auth-shell">
+    <div class="auth-card">
+      ${brand()}
+      <span class="eyebrow">PARENT PORTAL</span>
+      <h1>${isSignup ? '家长注册' : '家长登录'}</h1>
+      <p>${isSignup ? '创建家长账号后即可提交孩子申请。' : '登录后可以查看申请、Open Day 和付款状态。'}</p>
+      <form id="auth-form" class="auth-form">
+        ${isSignup ? '<label>家长姓名<input id="auth-name" required placeholder="Parent full name"></label><label>电话<input id="auth-phone" placeholder="Phone"></label>' : ''}
+        <label>Email<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
+        <label>Password<input id="auth-password" required type="password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" minlength="6" placeholder="至少 6 位"></label>
+        <button class="button primary wide" type="submit">${isSignup ? '注册' : '登录'}</button>
+      </form>
+      <button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>
+      <p class="tiny">如果 Supabase 开启了 email confirmation，注册后需要先点邮件里的确认链接再登录。</p>
+    </div>
   </div>`
 }
 
@@ -152,7 +193,76 @@ function page() {
 }
 
 function parentApplications() {
-  return S.applications.filter((app) => app.parentEmail === 'shenshiqian@outlook.com')
+  return S.applications.filter((app) => app.parentEmail === activeParentEmail())
+}
+
+function mapRemoteCourse(course) {
+  const term = course.terms ? `${course.terms.year} ${course.terms.season}` : '当前学期'
+  const time = [course.weekday, course.starts_at?.slice(0, 5), course.ends_at?.slice(0, 5)].filter(Boolean).join(' ')
+  return {
+    id: course.id,
+    title: course.title,
+    en: course.category,
+    cat: course.category,
+    teacher: course.teacher_name || 'TBD',
+    time: time || '时间待定',
+    term,
+    price: (course.tuition_cents || 0) / 100,
+    seats: Math.max(0, (course.capacity || 12) - 1),
+    color: course.category === '数学' ? 'sage' : course.category === '课后班' ? 'terracotta' : course.category === 'Camp' ? 'moon' : 'sun',
+    icon: course.category === '数学' ? '∑' : course.category === '课后班' ? '拾' : course.category === 'Camp' ? '月' : '文',
+    desc: course.description || '课程介绍即将更新。',
+    bookFee: (course.book_fee_cents || 0) / 100
+  }
+}
+
+function mapRemoteApplication(app) {
+  const choices = app.application_course_choices || []
+  const student = app.students || {}
+  return {
+    id: app.id,
+    parent: activeParentName(),
+    parentEmail: activeParentEmail(),
+    studentId: app.student_id,
+    student: student.full_name || 'Student',
+    grade: student.grade || '',
+    courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
+    status: app.status,
+    openDay: app.open_day_slot_id ? '已安排' : '未安排',
+    notes: app.parent_notes || app.admin_notes || '申请已提交，等待学校安排 Open Day。',
+    paymentOpen: ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status),
+    createdAt: new Date(app.created_at || app.submitted_at).toLocaleDateString()
+  }
+}
+
+function mapRemoteInvoice(invoice) {
+  return {
+    id: invoice.id,
+    applicationId: invoice.application_id,
+    parent: activeParentName(),
+    student: 'Student',
+    item: invoice.label,
+    method: invoice.payment_provider || payLabel(),
+    total: (invoice.total_cents || 0) / 100,
+    paid: (invoice.paid_cents || 0) / 100,
+    status: invoice.status,
+    due: invoice.due_on || ''
+  }
+}
+
+async function refreshRemoteData() {
+  if (!isProductionConnected || !S.user) return
+  const data = await loadPortalData()
+  if (data.courses.length) courses = data.courses.map(mapRemoteCourse)
+  S.students = data.students.map((student) => ({
+    id: student.id,
+    name: student.full_name,
+    grade: student.grade,
+    school: student.elementary_school,
+    birthdate: student.birthdate
+  }))
+  S.applications = data.applications.map(mapRemoteApplication)
+  S.invoices = data.invoices.map(mapRemoteInvoice)
 }
 
 function home() {
@@ -161,7 +271,7 @@ function home() {
   const [label, labelClass] = active ? appLabel(active.status) : ['尚未申请', 'pending']
   return `${head('PARENT PORTAL', '申请、Open Day 与付款状态', '家长可以先提交申请。学校 Open Day 评估并录取后，才会开放付款。')}
     <section class="welcome-card">
-      <div><span class="pill light">✦ 下午好，Ian</span><h1>${label}</h1><p>${active ? `${active.student} · ${active.grade} · ${active.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('、')}` : '请选择课程并提交申请。'}</p><button class="button cream" data-page="courses">查看申请课程 ›</button></div>
+      <div><span class="pill light">✦ 下午好，${activeParentName()}</span><h1>${label}</h1><p>${active ? `${active.student} · ${active.grade} · ${active.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('、')}` : '请选择课程并提交申请。'}</p><button class="button cream" data-page="courses">查看申请课程 ›</button></div>
       <div class="tree-art"><span>审</span><i></i><i></i><i></i></div>
     </section>
     <div class="stat-grid parent-stats">
@@ -323,7 +433,13 @@ function enrollmentsPage() {
 function applicationModal(course) {
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">APPLICATION</span><h2>提交申请</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="steps"><span class="active">1 学生</span><i></i><span>2 意向</span><i></i><span>3 提交</span></div>
-    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${course.title}</strong><span>${course.time}</span></div></div><label class="field-label">选择学生</label><button class="student-option selected"><div class="avatar small">AW</div><div><strong>Allison Wang</strong><span>Grade 1 · Cactus Ranch Elementary</span></div><b>✓</b></button></div>
+    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${course.title}</strong><span>${course.time}</span></div></div>
+      <label class="field-label">学生姓名</label><input class="field-input" id="student-name" required placeholder="Student full name" value="${S.students[0]?.name || ''}">
+      <label class="field-label">年级</label><input class="field-input" id="student-grade" required placeholder="Grade 1" value="${S.students[0]?.grade || ''}">
+      <label class="field-label">生日</label><input class="field-input" id="student-birthdate" type="date" value="${S.students[0]?.birthdate || ''}">
+      <label class="field-label">学校</label><input class="field-input" id="student-school" placeholder="Elementary school" value="${S.students[0]?.school || ''}">
+      <label class="field-label">过敏 / 注意事项</label><input class="field-input" id="student-allergies" placeholder="None">
+    </div>
     <div class="modal-actions"><button class="button secondary" data-close>取消</button><button class="button primary wide" id="next">继续</button></div></div></div>`
 }
 
@@ -347,6 +463,12 @@ function render() {
 }
 
 function bind() {
+  $('[data-auth-mode]')?.addEventListener('click', (event) => {
+    S.authMode = event.currentTarget.dataset.authMode
+    render()
+  })
+  $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
+  $('[data-sign-out]')?.addEventListener('click', handleSignOut)
   $$('[data-page]').forEach((button) => button.onclick = () => { S.page = button.dataset.page; render() })
   $$('[data-role]').forEach((button) => button.onclick = () => { S.role = button.dataset.role; S.page = S.role === 'parent' ? 'home' : S.role === 'teacher' ? 'teacher' : 'admin'; render() })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
@@ -385,6 +507,50 @@ function bind() {
   })
 }
 
+async function handleAuthSubmit(event) {
+  event.preventDefault()
+  const email = $('#auth-email')?.value.trim()
+  const password = $('#auth-password')?.value
+  const fullName = $('#auth-name')?.value.trim()
+  const phone = $('#auth-phone')?.value.trim()
+  try {
+    S.loading = true
+    render()
+    const result = S.authMode === 'signup'
+      ? await signUpParent({ email, password, fullName, phone })
+      : await signInParent(email, password)
+    S.user = result.user || result.session?.user || null
+    if (!S.user) {
+      S.loading = false
+      render()
+      toast('注册成功，请先检查邮箱完成确认后再登录')
+      return
+    }
+    await refreshRemoteData()
+    S.loading = false
+    S.role = 'parent'
+    S.page = 'home'
+    render()
+    toast(S.authMode === 'signup' ? '家长账号已创建' : '登录成功')
+  } catch (error) {
+    S.loading = false
+    render()
+    toast(error.message || '登录失败')
+  }
+}
+
+async function handleSignOut() {
+  if (isProductionConnected) {
+    await signOutParent()
+    S.user = null
+    S.page = 'home'
+    render()
+    toast('已退出登录')
+    return
+  }
+  toast('演示账号已退出')
+}
+
 function filterCourses() {
   const cat = $('[data-filter].active')?.dataset.filter || '全部'
   const query = ($('#search')?.value || '').toLowerCase()
@@ -406,33 +572,73 @@ function modalBind(course) {
   if (!course) return
 
   let step = 1
-  $('#next').onclick = () => {
+  const draft = { student: {}, note: '', busService: false, includeBookFee: true }
+  $('#next').onclick = async () => {
     step += 1
     $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
     if (step === 2) {
+      draft.student = {
+        fullName: $('#student-name')?.value.trim(),
+        grade: $('#student-grade')?.value.trim(),
+        birthdate: $('#student-birthdate')?.value || '',
+        school: $('#student-school')?.value.trim(),
+        allergies: $('#student-allergies')?.value.trim()
+      }
+      if (!draft.student.fullName || !draft.student.grade) {
+        step = 1
+        $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
+        toast('请填写学生姓名和年级')
+        return
+      }
       $('#flow').innerHTML = `<h3>申请信息</h3><label class="check-row"><input id="bus" type="checkbox"><div><strong>需要学校接送</strong><span>Cactus Ranch Elementary · Open Day 时再确认路线</span></div></label><label class="check-row"><input id="book" type="checkbox" checked><div><strong>需要书本</strong><span>${course.bookFee ? `${usd(course.bookFee)} · 录取后计入账单` : '这门课没有书本费'}</span></div></label><label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="孩子语言背景、学习目标、Open Day 可用时间..."></textarea>`
     } else if (step === 3) {
+      draft.busService = $('#bus')?.checked || false
+      draft.includeBookFee = $('#book')?.checked || false
+      draft.note = $('#parent-note')?.value.trim() || '家长已提交申请，等待学校安排 Open Day。'
       $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${course.title}</span><b>申请</b></div><div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会安排 Open Day。管理员录取并点击“开放付款”后，系统才会生成 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
       $('#next').textContent = '提交申请'
     } else {
-      S.applications.unshift({
-        id: `app-${Math.floor(Math.random() * 9000 + 1000)}`,
-        parent: 'Ian / Shiqian',
-        parentEmail: 'shenshiqian@outlook.com',
-        studentId: 'stu-allison',
-        student: 'Allison Wang',
-        grade: 'Grade 1',
-        courseIds: [course.id],
-        status: 'submitted',
-        openDay: '未安排',
-        notes: $('#parent-note')?.value || '家长已提交申请，等待学校安排 Open Day。',
-        paymentOpen: false,
-        createdAt: '刚刚'
-      })
-      modal.remove()
-      S.page = 'home'
-      render()
-      toast('申请已提交，未生成付款链接')
+      try {
+        $('#next').disabled = true
+        $('#next').textContent = '提交中...'
+        if (isProductionConnected && !S.user) {
+          throw new Error('请先登录家长账号')
+        }
+        if (isProductionConnected) {
+          await submitParentApplication({
+            user: S.user,
+            student: draft.student,
+            course,
+            note: draft.note,
+            busService: draft.busService,
+            includeBookFee: draft.includeBookFee
+          })
+          await refreshRemoteData()
+        } else {
+          S.applications.unshift({
+            id: `app-${Math.floor(Math.random() * 9000 + 1000)}`,
+            parent: activeParentName(),
+            parentEmail: activeParentEmail(),
+            studentId: `stu-${Math.floor(Math.random() * 9000 + 1000)}`,
+            student: draft.student.fullName,
+            grade: draft.student.grade,
+            courseIds: [course.id],
+            status: 'submitted',
+            openDay: '未安排',
+            notes: draft.note,
+            paymentOpen: false,
+            createdAt: '刚刚'
+          })
+        }
+        modal.remove()
+        S.page = 'home'
+        render()
+        toast('申请已提交，未生成付款链接')
+      } catch (error) {
+        $('#next').disabled = false
+        $('#next').textContent = '提交申请'
+        toast(error.message || '申请提交失败')
+      }
     }
   }
 }
@@ -505,4 +711,23 @@ function updateApplication(payload) {
   toast('申请状态已更新')
 }
 
-render()
+async function init() {
+  if (!isProductionConnected) {
+    S.loading = false
+    render()
+    return
+  }
+
+  try {
+    const { user } = await getAuthState()
+    S.user = user
+    if (user) await refreshRemoteData()
+  } catch (error) {
+    toast(error.message || 'Supabase 连接失败')
+  } finally {
+    S.loading = false
+    render()
+  }
+}
+
+init()
