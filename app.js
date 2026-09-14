@@ -519,9 +519,10 @@ async function handleAuthSubmit(event) {
     const result = S.authMode === 'signup'
       ? await signUpParent({ email, password, fullName, phone })
       : await signInParent(email, password)
-    S.user = result.user || result.session?.user || null
-    if (!S.user) {
+    S.user = result.session?.user || (result.session ? result.user : null)
+    if (!result.session) {
       S.loading = false
+      S.authMode = 'login'
       render()
       toast('注册成功，请先检查邮箱完成确认后再登录')
       return

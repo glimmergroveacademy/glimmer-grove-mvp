@@ -1,15 +1,14 @@
 import { config, isProductionConnected } from './config.js'
+import { createClient } from '@supabase/supabase-js'
 
-let clientPromise
+let client
 
 export async function getSupabase() {
   if (!isProductionConnected) return null
-  if (!clientPromise) {
-    clientPromise = import('https://esm.sh/@supabase/supabase-js@2').then(({ createClient }) =>
-      createClient(config.supabaseUrl, config.supabaseAnonKey)
-    )
+  if (!client) {
+    client = createClient(config.supabaseUrl, config.supabaseAnonKey)
   }
-  return clientPromise
+  return client
 }
 
 export async function loadPortalData() {
