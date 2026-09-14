@@ -1,0 +1,21 @@
+'use client'
+
+import { useEffect } from 'react'
+
+export default function HomePage() {
+  useEffect(() => {
+    window.GLIMMER_ENV = {
+      SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || '',
+      SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
+      PAYMENT_MODE: process.env.NEXT_PUBLIC_PAYMENT_MODE || 'demo',
+      ZELLE_RECIPIENT_NAME:
+        process.env.NEXT_PUBLIC_ZELLE_RECIPIENT_NAME || 'Glimmer Grove Academy',
+      ZELLE_RECIPIENT_EMAIL:
+        process.env.NEXT_PUBLIC_ZELLE_RECIPIENT_EMAIL || 'payments@example.com'
+    }
+
+    import('../app.js')
+  }, [])
+
+  return <div id="root" />
+}

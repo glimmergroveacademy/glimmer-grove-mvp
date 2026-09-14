@@ -1,0 +1,11 @@
+{
+  "name": "Glimmer Grove Academy",
+  "short_name": "拾光中文",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f4ec",
+  "theme_color": "#173f36",
+  "icons": [
+    { "src": "/public/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
