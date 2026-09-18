@@ -126,6 +126,7 @@ const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
 const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
 const activeParentName = () => S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
 const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+const defaultPageForRole = (role) => role === 'admin' ? 'admin' : role === 'teacher' ? 'teacher' : 'home'
 
 function normalizeBirthdate(value) {
   if (!value) return ''
@@ -171,7 +172,6 @@ function shell() {
         <button class="icon-button menu-button" data-menu>☰</button>
         <div class="top-title"><span>${labels[S.role]}</span><small>2026 秋季学期 · ${modeLabel()}</small></div>
         <div class="top-actions">
-          <div class="role-switch">${Object.entries(labels).map(([role, label]) => `<button data-role="${role}" class="${S.role === role ? 'active' : ''}">${label}</button>`).join('')}</div>
           <button class="icon-button bell">♢<i></i></button><div class="avatar">${initials(activeParentName())}</div>
         </div>
       </header>
@@ -510,7 +510,6 @@ function bind() {
   $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
   $('[data-sign-out]')?.addEventListener('click', handleSignOut)
   $$('[data-page]').forEach((button) => button.onclick = () => { S.page = button.dataset.page; render() })
-  $$('[data-role]').forEach((button) => button.onclick = () => { S.role = button.dataset.role; S.page = S.role === 'parent' ? 'home' : S.role === 'teacher' ? 'teacher' : 'admin'; render() })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
   $$('[data-thread]').forEach((button) => button.onclick = () => { S.thread = button.dataset.thread; render() })
@@ -567,11 +566,11 @@ async function handleAuthSubmit(event) {
       toast('注册成功，请先检查邮箱完成确认后再登录')
       return
     }
-    await ensureCurrentUserProfile(S.user)
+    const profile = await ensureCurrentUserProfile(S.user)
     await refreshRemoteData()
     S.loading = false
-    S.role = 'parent'
-    S.page = 'home'
+    S.role = profile?.role || 'parent'
+    S.page = defaultPageForRole(S.role)
     render()
     toast(S.authMode === 'signup' ? '家长账号已创建' : '登录成功')
   } catch (error) {
@@ -816,7 +815,9 @@ async function init() {
     const { user } = await getAuthState()
     S.user = user
     if (user) {
-      await ensureCurrentUserProfile(user)
+      const profile = await ensureCurrentUserProfile(user)
+      S.role = profile?.role || 'parent'
+      S.page = defaultPageForRole(S.role)
       await refreshRemoteData()
     }
   } catch (error) {
