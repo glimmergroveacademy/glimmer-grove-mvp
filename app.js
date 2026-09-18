@@ -5,6 +5,7 @@ import {
   signInParent,
   signOutParent,
   signUpParent,
+  openPaymentForApplication,
   submitParentApplication,
   updateApplicationStatus
 } from './src/supabaseClient.js'
@@ -266,9 +267,13 @@ function mapRemoteInvoice(invoice) {
   return {
     id: invoice.id,
     applicationId: invoice.application_id,
-    parent: activeParentName(),
-    student: 'Student',
+    parent: invoice.parent?.full_name || activeParentName(),
+    student: invoice.students?.full_name || 'Student',
     item: invoice.label,
+    items: (invoice.invoice_items || []).map((item) => ({
+      description: item.description,
+      amount: (item.amount_cents || 0) / 100
+    })),
     method: invoice.payment_provider || payLabel(),
     total: (invoice.total_cents || 0) / 100,
     paid: (invoice.paid_cents || 0) / 100,
@@ -473,7 +478,8 @@ function applicationModal(course) {
 function invoiceModal(invoice) {
   const app = invoice.applicationId ? S.applications.find((item) => item.id === invoice.applicationId) : null
   const locked = app && !canParentPay(app)
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>DUE</small><strong>${invoice.due}</strong><span>${locked ? 'Payment locked' : 'Payment open'}</span></div></div>${table([[invoice.item, '1', usd(invoice.total)]], ['Description', 'Qty', 'Amount'])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校完成 Open Day 录取流程。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button><button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
+  const lineItems = invoice.items?.length ? invoice.items.map((item) => [item.description, '1', usd(item.amount)]) : [[invoice.item, '1', usd(invoice.total)]]
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>DUE</small><strong>${invoice.due}</strong><span>${locked ? 'Payment locked' : 'Payment open'}</span></div></div>${table(lineItems, ['Description', 'Qty', 'Amount'])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校完成 Open Day 录取流程。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button><button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
 }
 
 function toast(text) {
@@ -691,7 +697,11 @@ async function updateApplication(payload) {
 
   if (isProductionConnected) {
     try {
-      await updateApplicationStatus({ applicationId: id, status: nextStatus })
+      if (action === 'openpay') {
+        await openPaymentForApplication({ applicationId: id })
+      } else {
+        await updateApplicationStatus({ applicationId: id, status: nextStatus })
+      }
       await refreshRemoteData()
       render()
       toast('申请状态已更新')

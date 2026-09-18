@@ -536,6 +536,9 @@ for select using (
   )
 );
 
+create policy "admins manage invoice items" on public.invoice_items
+for all using (public.is_admin()) with check (public.is_admin());
+
 create policy "payments visible through invoice" on public.payments
 for select using (
   exists (

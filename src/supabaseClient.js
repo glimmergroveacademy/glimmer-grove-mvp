@@ -2,6 +2,7 @@ import { config, isProductionConnected } from './config.js'
 import { createClient } from '@supabase/supabase-js'
 
 let client
+const REGISTRATION_FEE_CENTS = 5000
 
 export async function getSupabase() {
   if (!isProductionConnected) return null
@@ -22,7 +23,7 @@ export async function loadPortalData() {
       .from('applications')
       .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
       .order('created_at', { ascending: false }),
-    supabase.from('invoices').select('*, invoice_items(*)').order('created_at', { ascending: false })
+    supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false })
   ])
 
   return { courses: courses || [], students: students || [], applications: applications || [], invoices: invoices || [] }
@@ -52,6 +53,93 @@ export async function updateApplicationStatus({ applicationId, status }) {
     .single()
   if (error) throw error
   return data
+}
+
+export async function openPaymentForApplication({ applicationId }) {
+  const supabase = await getSupabase()
+  const now = new Date().toISOString()
+
+  const { data: existingInvoice, error: existingInvoiceError } = await supabase
+    .from('invoices')
+    .select('id, invoice_items(id)')
+    .eq('application_id', applicationId)
+    .maybeSingle()
+  if (existingInvoiceError) throw existingInvoiceError
+
+  const { data: application, error: applicationError } = await supabase
+    .from('applications')
+    .select('id, parent_id, student_id, term_id, status, application_course_choices(include_book_fee, courses(id, title, tuition_cents, book_fee_cents))')
+    .eq('id', applicationId)
+    .single()
+  if (applicationError) throw applicationError
+  if (!['accepted', 'payment_open', 'invoiced'].includes(application.status)) {
+    throw new Error('只有已录取的申请可以开放付款')
+  }
+
+  const courseChoices = application.application_course_choices || []
+  const items = courseChoices.flatMap((choice) => {
+    const course = choice.courses || {}
+    const rows = []
+    if (course.tuition_cents) {
+      rows.push({ description: `${course.title || 'Course'} tuition`, amount_cents: course.tuition_cents })
+    }
+    if (choice.include_book_fee && course.book_fee_cents) {
+      rows.push({ description: `${course.title || 'Course'} book fee`, amount_cents: course.book_fee_cents })
+    }
+    return rows
+  })
+  items.push({ description: 'Registration fee', amount_cents: REGISTRATION_FEE_CENTS })
+
+  const totalCents = items.reduce((sum, item) => sum + item.amount_cents, 0)
+  if (totalCents <= 0) throw new Error('无法创建账单：课程金额为空')
+
+  if (existingInvoice) {
+    if (!existingInvoice.invoice_items?.length) {
+      await insertInvoiceItems(supabase, existingInvoice.id, items)
+    }
+    await updateApplicationStatus({ applicationId, status: 'payment_open' })
+    return existingInvoice
+  }
+
+  const dueOn = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const { data: invoice, error: invoiceError } = await supabase
+    .from('invoices')
+    .insert({
+      parent_id: application.parent_id,
+      student_id: application.student_id,
+      application_id: application.id,
+      term_id: application.term_id,
+      invoice_category: 'course',
+      item_key: `application:${application.id}:initial`,
+      invoice_type: 'one_time',
+      period_key: application.id,
+      label: '录取后首期账单（课程 + 书本 + 注册费）',
+      base_amount_cents: totalCents,
+      total_cents: totalCents,
+      status: 'unpaid',
+      due_on: dueOn,
+      payment_provider: 'quickpay',
+      payment_opened_at: now
+    })
+    .select('id')
+    .single()
+  if (invoiceError) throw invoiceError
+
+  await insertInvoiceItems(supabase, invoice.id, items)
+
+  await updateApplicationStatus({ applicationId, status: 'payment_open' })
+  return invoice
+}
+
+async function insertInvoiceItems(supabase, invoiceId, items) {
+  const { error } = await supabase.from('invoice_items').insert(
+    items.map((item) => ({
+      invoice_id: invoiceId,
+      description: item.description,
+      amount_cents: item.amount_cents
+    }))
+  )
+  if (error) throw error
 }
 
 export async function getAuthState() {
