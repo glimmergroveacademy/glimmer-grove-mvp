@@ -188,6 +188,13 @@ const parentAppLabel = (status) => {
   if (status === 'declined') return ['未能报名', 'pending']
   return appLabel(status)
 }
+const adminAppLabel = (status) => {
+  if (['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(status)) return ['submitted', 'pending']
+  if (status === 'accepted') return ['accepted', 'paid']
+  if (['payment_open', 'invoiced', 'paid'].includes(status)) return ['payment open', 'paid']
+  if (status === 'enrolled') return ['enrolled', 'paid']
+  return [status, 'pending']
+}
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
 const parentSchoolStatus = (app) => {
   if (canParentPay(app)) return '付款已开放'
@@ -531,8 +538,20 @@ function coursesPage() {
   const visibleCourses = courses.filter((course) => course.cat !== '课后班' && (S.role === 'admin' || course.status !== 'closed'))
   const filterNames = ['全部', '中文', '数学', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
+    ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
     <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
     <div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>`
+}
+
+function courseEnrollmentSummary(courseList) {
+  const rows = courseList.map((course) => {
+    const courseApps = S.applications.filter((app) => app.courseIds.includes(course.id))
+    const pending = courseApps.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(app.status)).length
+    const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
+    const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === course.id).length
+    return [courseDisplayTitle(course), course.cat, String(courseApps.length), String(pending), String(accepted), String(enrolled)]
+  })
+  return `<section class="card table-card"><div class="section-title"><div><h2>课程人数</h2><p>按申请记录统计，每个孩子算一人。</p></div></div>${table(rows, ['课程', '类别', '总申请', '待处理', '通过', '正式报名'])}</section>`
 }
 
 function courseCard(course) {
@@ -657,14 +676,14 @@ function rosterPage() {
 function adminPage() {
   const pending = S.applications.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended'].includes(app.status)).length
   const paymentOpen = S.applications.filter((app) => app.status === 'payment_open').length
-  return `${head('ADMIN DASHBOARD', '招生与运营总览', '围绕 Open Day 的申请审批、账单和付款确认。', '<button class="button primary" data-page="applications">处理申请</button>')}
-    <div class="stat-grid admin-stats">${stat('审', '待处理申请', String(pending), 'Open Day / 决策', 'gold')}${stat('✓', '已开放付款', String(paymentOpen), '等待付款', 'green')}${stat('$', '待收款', '$780', 'QuickPay/Zelle', 'rust')}${stat('人', '正式报名', String(S.enrolled.length), '付款确认后生成', 'blue')}</div>
-    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Open Day</span></div>${timeline(['Submitted', 'Invited', 'Attended', 'Accepted', 'Payment open', 'Enrolled'])}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
-    <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>点击进入申请管理完成 Open Day 决策</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
+  return `${head('ADMIN DASHBOARD', '招生与运营总览', '处理申请、开放付款，并确认报名。', '<button class="button primary" data-page="applications">处理申请</button>')}
+    <div class="stat-grid admin-stats">${stat('审', '待处理申请', String(pending), 'submitted', 'gold')}${stat('✓', '已开放付款', String(paymentOpen), 'payment open', 'green')}${stat('$', '待收款', '$780', 'QuickPay/Zelle', 'rust')}${stat('人', '正式报名', String(S.enrolled.length), 'enrolled', 'blue')}</div>
+    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${timeline(['submitted', 'accepted', 'payment open', 'enrolled'])}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
+    <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>submitted / accepted / payment open / enrolled</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
 }
 
 function applicationsPage() {
-  return `${head('APPLICATIONS', 'Open Day 申请管理', '管理员在这里邀请 Open Day、标记出席、录取/候补/拒绝，并只给录取家庭开放付款。')}
+  return `${head('APPLICATIONS', '申请管理', '管理员在这里通过申请、撤回申请、开放付款，并确认报名。')}
     <section class="card table-card"><div class="section-title"><div><h2>申请队列</h2><p>${S.applications.length} 个家庭申请</p></div><button class="button secondary" data-toast="生产版会导出 CSV">⇩ 导出</button></div>${applicationAdminTable()}</section>`
 }
 
@@ -711,8 +730,9 @@ function transportStatusLabel(status) {
 }
 
 function applicationAdminTable() {
-  const rows = S.applications.map((app) => {
-    const [label, labelClass] = appLabel(app.status)
+  const visibleApps = S.applications.filter((app) => !['withdrawn', 'declined'].includes(app.status))
+  const rows = visibleApps.map((app) => {
+    const [label, labelClass] = adminAppLabel(app.status)
     return [app.id, app.parent, app.student, app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
   })
   return table(rows, ['申请', '家长', '学生', '课程', '状态', '操作'])
