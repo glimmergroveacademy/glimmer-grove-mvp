@@ -135,7 +135,7 @@ const transportSchools = [
   ['Rutledge', '$550 Full Semester / $128 per Month · 4.5 Months'],
   ['Reagan', '$550 Full Semester / $128 per Month · 4.5 Months'],
   ['Cactus Ranch Elementary', '$470 Full Semester / $110 per Month · 4.5 Months'],
-  ['Basis (Cedar Park Campus)', '$650 Full Semester / $150 per Month · 4.5 Months']
+  ['Basis (Cedar Park Campus)', '请联系学校确认价格']
 ]
 
 const $ = (selector) => document.querySelector(selector)
