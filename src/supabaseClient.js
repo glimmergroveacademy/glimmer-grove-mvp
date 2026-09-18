@@ -20,12 +20,38 @@ export async function loadPortalData() {
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
-      .select('*, students(*), application_course_choices(course_id, include_book_fee, courses(*))')
+      .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
       .order('created_at', { ascending: false }),
     supabase.from('invoices').select('*, invoice_items(*)').order('created_at', { ascending: false })
   ])
 
   return { courses: courses || [], students: students || [], applications: applications || [], invoices: invoices || [] }
+}
+
+export async function updateApplicationStatus({ applicationId, status }) {
+  const supabase = await getSupabase()
+  const now = new Date().toISOString()
+  const timestampByStatus = {
+    open_day_invited: { invited_at: now },
+    open_day_attended: { attended_at: now },
+    accepted: { decided_at: now },
+    waitlisted: { decided_at: now },
+    declined: { decided_at: now },
+    payment_open: { payment_opened_at: now },
+    enrolled: { enrolled_at: now }
+  }
+  const { data, error } = await supabase
+    .from('applications')
+    .update({
+      status,
+      updated_at: now,
+      ...(timestampByStatus[status] || {})
+    })
+    .eq('id', applicationId)
+    .select('id, status')
+    .single()
+  if (error) throw error
+  return data
 }
 
 export async function getAuthState() {

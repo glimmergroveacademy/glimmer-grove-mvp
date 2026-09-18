@@ -5,7 +5,8 @@ import {
   signInParent,
   signOutParent,
   signUpParent,
-  submitParentApplication
+  submitParentApplication,
+  updateApplicationStatus
 } from './src/supabaseClient.js'
 
 let courses = [
@@ -147,7 +148,7 @@ function safeBirthdate(value) {
   }
 }
 
-const brand = () => `<div class="brand"><div class="brand-mark">⌁</div><div><strong>拾光中文学校</strong><span>Glimmer Grove Academy</span></div></div>`
+const brand = () => `<div class="brand"><img class="brand-logo" src="/glimmerlogo.png" alt="拾光中文学校 logo"><div><strong>拾光中文学校</strong><span>Glimmer Grove Academy</span></div></div>`
 const head = (eyebrow, title, subtitle, action = '') => `<div class="page-header"><div><span class="eyebrow">${eyebrow}</span><h1>${title}</h1><p>${subtitle}</p></div>${action}</div>`
 const stat = (icon, label, value, note, color) => `<div class="stat-card"><div class="stat-icon ${color}">${icon}</div><div><span>${label}</span><strong>${value}</strong><small>${note}</small></div></div>`
 
@@ -217,7 +218,7 @@ function page() {
 }
 
 function parentApplications() {
-  return S.applications.filter((app) => app.parentEmail === activeParentEmail())
+  return S.applications.filter((app) => app.parentId === S.user?.id || app.parentEmail === activeParentEmail())
 }
 
 function mapRemoteCourse(course) {
@@ -243,9 +244,11 @@ function mapRemoteCourse(course) {
 function mapRemoteApplication(app) {
   const choices = app.application_course_choices || []
   const student = app.students || {}
+  const parent = app.parent || {}
   return {
     id: app.id,
-    parent: activeParentName(),
+    parent: parent.full_name || activeParentName(),
+    parentId: app.parent_id,
     parentEmail: activeParentEmail(),
     studentId: app.student_id,
     student: student.full_name || 'Student',
@@ -643,6 +646,7 @@ function modalBind(course) {
           S.applications.unshift({
             id: `app-${Math.floor(Math.random() * 9000 + 1000)}`,
             parent: activeParentName(),
+            parentId: S.user?.id,
             parentEmail: activeParentEmail(),
             studentId: `stu-${Math.floor(Math.random() * 9000 + 1000)}`,
             student: draft.student.fullName,
@@ -668,10 +672,34 @@ function modalBind(course) {
   }
 }
 
-function updateApplication(payload) {
+async function updateApplication(payload) {
   const [id, action] = payload.split(':')
   const app = S.applications.find((item) => item.id === id)
   if (!app) return
+  const statusByAction = {
+    invite: 'open_day_invited',
+    attend: 'open_day_attended',
+    noshow: 'no_show',
+    accept: 'accepted',
+    waitlist: 'waitlisted',
+    decline: 'declined',
+    openpay: 'payment_open',
+    confirm: 'enrolled'
+  }
+  const nextStatus = statusByAction[action]
+  if (!nextStatus) return
+
+  if (isProductionConnected) {
+    try {
+      await updateApplicationStatus({ applicationId: id, status: nextStatus })
+      await refreshRemoteData()
+      render()
+      toast('申请状态已更新')
+    } catch (error) {
+      toast(error.message || '申请状态更新失败')
+    }
+    return
+  }
 
   if (action === 'invite') {
     app.status = 'open_day_invited'
