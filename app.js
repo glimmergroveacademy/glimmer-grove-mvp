@@ -15,9 +15,8 @@ import {
 } from './src/supabaseClient.js'
 
 let courses = [
-  { id: 'cn1', title: '马立平中文 · 一年级', en: 'Ma Liping Chinese · Grade 1', cat: '中文', teacher: '申老师', time: '周一、周三 4:00-5:00 PM', term: '2026 秋季 · 12周', price: 420, seats: 4, color: 'sun', icon: '文', desc: '识字、阅读、故事表达与文化活动。', bookFee: 80 },
-  { id: 'math2', title: '新加坡数学 · 二年级', en: 'Singapore Math · Grade 2', cat: '数学', teacher: '杨老师', time: '周二 4:15-5:15 PM', term: '2026 秋季 · 12周', price: 360, seats: 6, color: 'sage', icon: '∑', desc: '条形建模、逻辑推理与趣味数学挑战。', bookFee: 60 },
-  { id: 'after5', title: '全周课后班', en: '5-Day Afterschool Program', cat: '课后班', teacher: '拾光教师团队', time: '周一至周五 3:00-6:00 PM', term: '按月续费', price: 780, seats: 3, color: 'terracotta', icon: '拾', desc: '学校接送、点心、作业辅导和拓展活动。', bookFee: 0 },
+  { id: 'cn1', title: '马立平中文', en: 'Ma Liping Chinese', cat: '中文', teacher: '申老师', time: '周一、周三 4:00-5:00 PM', term: '2026 秋季 · 12周', price: 420, seats: 4, color: 'sun', icon: '文', desc: '识字、阅读、故事表达与文化活动。提交申请时再选择适合的课程级别。', bookFee: 80 },
+  { id: 'math2', title: '新加坡数学', en: 'Singapore Math', cat: '数学', teacher: '杨老师', time: '周二 4:15-5:15 PM', term: '2026 秋季 · 12周', price: 360, seats: 6, color: 'sage', icon: '∑', desc: '条形建模、逻辑推理与趣味数学挑战。提交申请时再选择适合的课程级别。', bookFee: 0 },
   { id: 'camp', title: '中秋 Day Camp', en: 'Mid-Autumn Day Camp', cat: 'Camp', teacher: '肖老师', time: '9月21日 8:00 AM-5:00 PM', term: '单日活动', price: 120, seats: 9, color: 'moon', icon: '月', desc: '做月饼、创意手工、户外活动和桌游。', bookFee: 0 }
 ]
 
@@ -129,8 +128,15 @@ const root = $('#root')
 const modeLabel = () => isProductionConnected ? 'Supabase connected' : 'Demo data'
 const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : config.paymentMode === 'zelle' ? 'QuickPay / Zelle manual confirmation' : 'Demo checkout'
 const courseById = (id) => courses.find((course) => course.id === id)
+const courseDisplayTitle = (course) => {
+  if (!course) return ''
+  if (course.cat === '中文') return course.title.replace(/\s*·\s*(Pre-K|K|一年级|二年级|三年级|四年级|五年级|First Grade|Second Grade|Third Grade|Fourth Grade|Fifth Grade|Grade\s*\d+).*$/i, '')
+  if (course.cat === '数学') return course.title.replace(/\s*·\s*(Pre-K|K|一年级|二年级|三年级|四年级|五年级|First Grade|Second Grade|Third Grade|Fourth Grade|Fifth Grade|Grade\s*\d+).*$/i, '')
+  return course.title
+}
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
+const hasActiveCourseApplication = (studentId, courseId) => parentApplications().some((app) => app.studentId === studentId && app.courseIds.includes(courseId) && !['declined', 'withdrawn'].includes(app.status))
 const parentProgress = (app) => {
   const status = app?.status
   const step3 = ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(status)
@@ -381,7 +387,7 @@ function home() {
   const [label, labelClass] = active ? appLabel(active.status) : ['尚未申请', 'pending']
   return `${head('PARENT PORTAL', '申请与付款状态', '请先提交课程申请。学校确认后，会在这里开放付款入口。')}
     <section class="welcome-card">
-      <div><span class="pill light">✦ 下午好，${activeParentName()}</span><h1>${label}</h1><p>${active ? `${active.student} · ${active.grade} · ${active.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('、')}` : '请选择课程并提交申请。'}</p><button class="button cream" data-page="courses">查看申请课程 ›</button></div>
+      <div><span class="pill light">✦ 下午好，${activeParentName()}</span><h1>${label}</h1><p>${active ? `${active.student} · ${active.grade} · ${active.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')}` : '请选择课程并提交申请。'}</p><button class="button cream" data-page="courses">查看申请课程 ›</button></div>
       <div class="tree-art"><span>审</span><i></i><i></i><i></i></div>
     </section>
     <div class="stat-grid parent-stats">
@@ -418,7 +424,7 @@ function applicationCards(apps) {
     const [label, labelClass] = appLabel(app.status)
     const invoice = S.invoices.find((item) => item.applicationId === app.id)
     return `<article class="application-card">
-      <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
+      <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
       <p class="item-meta">学校状态：${canParentPay(app) ? '付款已开放' : '处理中'}</p>
       <p class="item-meta">${app.notes}</p>
       ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<p class="tiny">付款尚未开放。学校确认后会在这里显示 QuickPay/Zelle 或 Stripe 付款入口。</p>'}
@@ -427,20 +433,20 @@ function applicationCards(apps) {
 }
 
 function coursesPage() {
-  const visibleCourses = S.role === 'admin' ? courses : courses.filter((course) => course.status !== 'closed')
+  const visibleCourses = S.role === 'admin' ? courses : courses.filter((course) => course.status !== 'closed' && course.cat !== '课后班')
+  const filterNames = S.role === 'admin' ? ['全部', '中文', '数学', '课后班', 'Camp'] : ['全部', '中文', '数学', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
-    <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${['全部', '中文', '数学', '课后班', 'Camp'].map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
+    <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
     <div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>`
 }
 
 function courseCard(course) {
-  const alreadyRequested = parentApplications().some((app) => app.courseIds.includes(course.id) && !['declined', 'withdrawn'].includes(app.status))
   return `<article class="course-card" data-cat="${course.cat}" data-key="${course.title} ${course.en}">
     <div class="course-cover ${course.color}"><span>${course.icon}</span><i>${course.cat}</i></div>
-    <div class="course-body"><small>${course.en}</small><h2>${course.title}</h2><p>${course.desc}</p>
+    <div class="course-body"><small>${course.en}</small><h2>${S.role === 'admin' ? course.title : courseDisplayTitle(course)}</h2><p>${course.desc}</p>
       <ul><li>▣ ${course.time}</li><li>♙ ${course.teacher}</li></ul>
       <div class="course-footer"><div><strong>${usd(course.price)}</strong><small>${course.term}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}</small></div>
-        ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : alreadyRequested ? '<button class="button enrolled" disabled>已在申请中</button>' : `<button class="button primary" data-apply="${course.id}">申请试听</button>`}
+        ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : `<button class="button primary" data-apply="${course.id}">申请试听</button>`}
       </div>
       <div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>仅剩 ${course.seats} 个名额</small></div>
     </div>
@@ -601,19 +607,30 @@ function backupPage() {
 }
 
 function applicationModal(course) {
-  const selectedStudent = S.students[0]
+  const selectedStudent = S.students.find((student) => !hasActiveCourseApplication(student.id, course.id)) || null
   const gradeOptions = ['Pre-K', 'K', 'First Grade', 'Second Grade', 'Third Grade', 'Fourth Grade', 'Fifth Grade']
     .map((grade) => `<option value="${grade}" ${selectedStudent?.grade === grade ? 'selected' : ''}>${grade}</option>`)
     .join('')
+  const levelOptions = ['Pre-K', 'K', 'First Grade', 'Second Grade', 'Third Grade', 'Fourth Grade', 'Fifth Grade']
+    .map((grade) => `<option value="${grade}">${grade}</option>`)
+    .join('')
+  const needsCourseLevel = ['中文', '数学'].includes(course.cat)
+  const courseLevelField = needsCourseLevel
+    ? `<label class="field-label">课程级别</label><select class="field-input" id="course-level" required><option value="">请选择课程级别</option>${levelOptions}</select>`
+    : ''
   const studentPicker = S.students.length
-    ? `<label class="field-label">选择孩子</label><div class="student-picker">${S.students.map((student, index) => `<button class="student-option ${index === 0 ? 'selected' : ''}" data-student-pick="${student.id}"><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${student.grade || '年级待填'} · ${student.school || '学校待填'}</span></div></button>`).join('')}<button class="add-child" data-student-new>＋ 添加另一个孩子</button></div>`
+    ? `<label class="field-label">选择孩子</label><div class="student-picker">${S.students.map((student) => {
+      const alreadyApplied = hasActiveCourseApplication(student.id, course.id)
+      return `<button class="student-option ${selectedStudent?.id === student.id ? 'selected' : ''}" data-student-pick="${student.id}" ${alreadyApplied ? 'disabled' : ''}><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${alreadyApplied ? '已申请这门课' : `${student.grade || '年级待填'} · ${student.school || '学校待填'}`}</span></div></button>`
+    }).join('')}<button class="add-child" data-student-new>＋ 添加另一个孩子</button></div>`
     : '<p class="tiny">请先填写孩子信息。以后同一个家长账号可以继续添加其他孩子。</p>'
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">APPLICATION</span><h2>提交申请</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="steps"><span class="active">1 学生</span><i></i><span>2 意向</span><i></i><span>3 提交</span></div>
-    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${course.title}</strong><span>${course.time}</span></div></div>
+    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>${course.time}</span></div></div>
       ${studentPicker}
       <label class="field-label">学生姓名</label><input class="field-input" id="student-name" required placeholder="Student full name" value="${selectedStudent?.name || ''}">
       <label class="field-label">年级</label><select class="field-input" id="student-grade" required><option value="">请选择年级</option>${gradeOptions}</select>
+      ${courseLevelField}
       <label class="field-label">生日</label><input class="field-input" id="student-birthdate" type="date" value="${selectedStudent?.birthdate || ''}">
       <label class="field-label">学校</label><input class="field-input" id="student-school" placeholder="Elementary school" value="${selectedStudent?.school || ''}">
       <label class="field-label">过敏 / 注意事项</label><input class="field-input" id="student-allergies" placeholder="None">
@@ -977,7 +994,8 @@ function modalBind(course) {
   if (!course) return
 
   let step = 1
-  const draft = { student: {}, selectedStudentId: S.students[0]?.id || '', note: '', busService: false, includeBookFee: true }
+  const initialStudent = S.students.find((student) => !hasActiveCourseApplication(student.id, course.id))
+  const draft = { student: {}, selectedStudentId: initialStudent?.id || '', courseLevel: '', note: '', busService: false, includeBookFee: Boolean(course.bookFee) }
   $$('[data-student-pick]').forEach((button) => {
     button.onclick = () => {
       const student = S.students.find((item) => item.id === button.dataset.studentPick)
@@ -1010,18 +1028,28 @@ function modalBind(course) {
         school: $('#student-school')?.value.trim(),
         allergies: $('#student-allergies')?.value.trim()
       }
-      if (!draft.student.fullName || !draft.student.grade) {
+      draft.courseLevel = $('#course-level')?.value.trim() || ''
+      if (!draft.student.fullName || !draft.student.grade || (['中文', '数学'].includes(course.cat) && !draft.courseLevel)) {
         step = 1
         $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
-        toast('请填写学生姓名和年级')
+        toast('请填写学生姓名、年级和课程级别')
         return
       }
-      $('#flow').innerHTML = `<h3>申请信息</h3><label class="check-row"><input id="bus" type="checkbox"><div><strong>需要学校接送</strong><span>Cactus Ranch Elementary · 学校会后续确认路线</span></div></label><label class="check-row"><input id="book" type="checkbox" checked><div><strong>需要书本</strong><span>${course.bookFee ? `${usd(course.bookFee)} · 确认后计入账单` : '这门课没有书本费'}</span></div></label><label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="孩子语言背景、学习目标、可联系时间..."></textarea>`
+      if (draft.student.id && hasActiveCourseApplication(draft.student.id, course.id)) {
+        step = 1
+        $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
+        toast('这个孩子已经申请过这门课，请选择另一个孩子或添加新孩子')
+        return
+      }
+      const bookChoice = course.bookFee
+        ? `<label class="check-row"><input id="book" type="checkbox" checked><div><strong>需要教材</strong><span>${usd(course.bookFee)} · 确认后计入账单</span></div></label>`
+        : ''
+      $('#flow').innerHTML = `<h3>申请信息</h3>${draft.courseLevel ? `<div class="order-box"><div><span>课程级别</span><b>${draft.courseLevel}</b></div></div>` : ''}${bookChoice}<label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="过敏、注意事项、学习背景或需要学校了解的信息...">${draft.student.allergies ? `过敏 / 注意事项：${draft.student.allergies}` : ''}</textarea>`
     } else if (step === 3) {
-      draft.busService = $('#bus')?.checked || false
+      draft.busService = false
       draft.includeBookFee = $('#book')?.checked || false
-      draft.note = $('#parent-note')?.value.trim() || '家长已提交申请，等待学校确认。'
-      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${course.title}</span><b>申请</b></div><div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
+      draft.note = [`课程级别：${draft.courseLevel || 'N/A'}`, $('#parent-note')?.value.trim() || '家长已提交申请，等待学校确认。'].filter(Boolean).join('\n')
+      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div>${draft.courseLevel ? `<div><span>课程级别</span><b>${draft.courseLevel}</b></div>` : ''}<div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
       $('#next').textContent = '提交申请'
     } else {
       try {
