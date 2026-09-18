@@ -26,7 +26,7 @@ let courses = [
 const roster = [
   ['Allison Wang', 'Grade 1', 'Ian / Shiqian', 'Cactus Ranch', '无'],
   ['Mia Chen', 'Grade 1', 'Sophia / David', 'Elsa England', '花生'],
-  ['Leo Zhang', 'Kindergarten', 'Amy', 'Great Oaks', '无'],
+  ['Leo Zhang', 'K', 'Amy', 'Great Oaks', '无'],
   ['Emma Liu', 'Grade 1', 'Kevin / Lisa', 'Sommer', '乳糖']
 ]
 
@@ -83,7 +83,7 @@ const S = {
       parentEmail: 'amy@example.com',
       studentId: 'stu-leo',
       student: 'Leo Zhang',
-      grade: 'Kindergarten',
+      grade: 'K',
       courseIds: ['after5'],
       status: 'payment_open',
       openDay: 'Sep 18 · 4:30 PM',
@@ -158,9 +158,38 @@ const courseDisplayTime = (course) => {
   if (['数学', '课后班', 'Camp'].includes(course.cat)) return '4:45-5:45 PM'
   return course.time || '时间待定'
 }
+const gradeLabels = ['PreK', 'K', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5']
+const normalizeGradeLabel = (grade) => ({
+  'Pre-K': 'PreK',
+  PreK: 'PreK',
+  K: 'K',
+  Kindergarten: 'K',
+  '1st Grade': 'Grade 1',
+  'First Grade': 'Grade 1',
+  'Grade 1': 'Grade 1',
+  '2nd Grade': 'Grade 2',
+  'Second Grade': 'Grade 2',
+  'Grade 2': 'Grade 2',
+  '3rd Grade': 'Grade 3',
+  '3nd Grade': 'Grade 3',
+  'Third Grade': 'Grade 3',
+  'Grade 3': 'Grade 3',
+  '4th Grade': 'Grade 4',
+  'Fourth Grade': 'Grade 4',
+  'Grade 4': 'Grade 4',
+  '5th Grade': 'Grade 5',
+  'Fifth Grade': 'Grade 5',
+  'Grade 5': 'Grade 5'
+})[grade] || grade || ''
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
+const parentAppLabel = (status) => {
+  if (status === 'accepted') return ['报名成功', 'paid']
+  if (status === 'withdrawn') return ['已报满', 'pending']
+  if (status === 'declined') return ['未能报名', 'pending']
+  return appLabel(status)
+}
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
-const hasActiveCourseApplication = (studentId, courseId) => parentApplications().some((app) => app.studentId === studentId && app.courseIds.includes(courseId) && !['declined', 'withdrawn'].includes(app.status))
+const hasActiveCourseApplication = (studentId, courseId) => parentApplications().some((app) => app.studentId === studentId && app.courseIds.includes(courseId) && app.status !== 'declined')
 const parentProgress = (app) => {
   const status = app?.status
   const step3 = ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(status)
@@ -325,7 +354,7 @@ function mapRemoteApplication(app) {
     parentEmail: activeParentEmail(),
     studentId: app.student_id,
     student: student.full_name || 'Student',
-    grade: student.grade || '',
+    grade: normalizeGradeLabel(student.grade),
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
     status: app.status,
     openDay: app.open_day_slot_id ? '已安排' : '未安排',
@@ -361,7 +390,7 @@ function mapRemoteEnrollment(enrollment) {
     id: enrollment.id,
     status: enrollment.status,
     student: student.full_name || 'Student',
-    grade: student.grade || '',
+    grade: normalizeGradeLabel(student.grade),
     school: student.elementary_school || '',
     allergies: student.allergies || '无',
     courseId: enrollment.course_id,
@@ -430,7 +459,7 @@ async function refreshRemoteData() {
   S.students = data.students.map((student) => ({
     id: student.id,
     name: student.full_name,
-    grade: student.grade,
+    grade: normalizeGradeLabel(student.grade),
     school: student.elementary_school,
     birthdate: safeBirthdate(student.birthdate)
   }))
@@ -445,7 +474,7 @@ async function refreshRemoteData() {
 function home() {
   const apps = parentApplications()
   const active = apps[0]
-  const [label, labelClass] = active ? appLabel(active.status) : ['尚未申请', 'pending']
+  const [label, labelClass] = active ? parentAppLabel(active.status) : ['尚未申请', 'pending']
   return `${head('PARENT PORTAL', '申请与付款状态', '请先提交课程申请。学校确认后，会在这里开放付款入口。')}
     <section class="welcome-card">
       <div><span class="pill light">✦ 下午好，${activeParentName()}</span><h1>${label}</h1><p>${active ? `${active.student} · ${active.grade} · ${active.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')}` : '请选择课程并提交申请。'}</p><button class="button cream" data-page="courses">查看申请课程 ›</button></div>
@@ -482,7 +511,7 @@ function progressTimeline(items) {
 function applicationCards(apps) {
   if (!apps.length) return '<p class="muted">暂无申请记录</p>'
   return `<div class="application-list">${apps.map((app) => {
-    const [label, labelClass] = appLabel(app.status)
+    const [label, labelClass] = parentAppLabel(app.status)
     const invoice = S.invoices.find((item) => item.applicationId === app.id)
     return `<article class="application-card">
       <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
@@ -735,10 +764,10 @@ function backupPage() {
 
 function applicationModal(course) {
   const selectedStudent = S.students.find((student) => !hasActiveCourseApplication(student.id, course.id)) || null
-  const gradeOptions = ['Pre-K', 'K', '1st Grade', '2nd Grade', '3rd Grade', '4th Grade', '5th Grade']
-    .map((grade) => `<option value="${grade}" ${selectedStudent?.grade === grade ? 'selected' : ''}>${grade}</option>`)
+  const gradeOptions = gradeLabels
+    .map((grade) => `<option value="${grade}" ${normalizeGradeLabel(selectedStudent?.grade) === grade ? 'selected' : ''}>${grade}</option>`)
     .join('')
-  const levelOptions = ['Pre-K', 'K', '1st Grade', '2nd Grade', '3rd Grade', '4th Grade', '5th Grade']
+  const levelOptions = gradeLabels
     .map((grade) => `<option value="${grade}">${grade}</option>`)
     .join('')
   const needsCourseLevel = ['中文', '数学'].includes(course.cat)
@@ -911,7 +940,7 @@ function backupDatasets() {
     students: S.students.map((student) => ({
       id: student.id,
       name: student.name,
-      grade: student.grade,
+      grade: normalizeGradeLabel(student.grade),
       school: student.school,
       birthdate: student.birthdate
     })),
@@ -919,7 +948,7 @@ function backupDatasets() {
       id: app.id,
       parent: app.parent,
       student: app.student,
-      grade: app.grade,
+      grade: normalizeGradeLabel(app.grade),
       courses: app.courseIds.map((id) => courseDisplayTitle(courseById(id)) || id).join('; '),
       status: app.status,
       notes: app.notes,
@@ -928,7 +957,7 @@ function backupDatasets() {
     enrollments: S.enrollments.map((enrollment) => ({
       id: enrollment.id,
       student: enrollment.student,
-      grade: enrollment.grade,
+      grade: normalizeGradeLabel(enrollment.grade),
       course: enrollment.courseTitle,
       teacher: enrollment.teacherName,
       status: enrollment.status
@@ -1206,7 +1235,7 @@ function modalBind(course) {
       if (!student) return
       draft.selectedStudentId = student.id
       $('#student-name').value = student.name || ''
-      $('#student-grade').value = student.grade || ''
+      $('#student-grade').value = normalizeGradeLabel(student.grade)
       $('#student-birthdate').value = student.birthdate || ''
       if ($('#student-school')) $('#student-school').value = student.school || ''
       $$('[data-student-pick]').forEach((item) => item.classList.toggle('selected', item === button))
@@ -1227,7 +1256,7 @@ function modalBind(course) {
       draft.student = {
         id: draft.selectedStudentId,
         fullName: $('#student-name')?.value.trim(),
-        grade: $('#student-grade')?.value.trim(),
+        grade: normalizeGradeLabel($('#student-grade')?.value.trim()),
         birthdate: normalizeBirthdate($('#student-birthdate')?.value || ''),
         school: $('#student-school')?.value.trim(),
         allergies: $('#student-allergies')?.value.trim()
