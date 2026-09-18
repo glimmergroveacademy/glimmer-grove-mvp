@@ -156,7 +156,7 @@ const courseDisplayTitle = (course) => {
 const courseDisplayTime = (course) => {
   if (!course) return ''
   if (course.cat === '中文') return '3:45-4:45 PM'
-  if (['数学', '课后班', 'Camp'].includes(course.cat)) return '4:45-5:45 PM'
+  if (['数学', '美术', '舞蹈', '阅读', '课后班', 'Camp'].includes(course.cat)) return '4:45-5:45 PM'
   return course.time || '时间待定'
 }
 const gradeLabels = ['PreK', 'Kindergarten', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5']
@@ -358,8 +358,8 @@ function mapRemoteCourse(course) {
     term,
     price: (course.tuition_cents || 0) / 100,
     seats: Math.max(0, (course.capacity || 12) - 1),
-    color: course.category === '数学' ? 'sage' : course.category === '课后班' ? 'terracotta' : course.category === 'Camp' ? 'moon' : 'sun',
-    icon: course.category === '数学' ? '∑' : course.category === '课后班' ? '拾' : course.category === 'Camp' ? '月' : '文',
+    color: course.category === '数学' ? 'sage' : course.category === '美术' ? 'terracotta' : course.category === '舞蹈' ? 'moon' : course.category === '阅读' ? 'sage' : course.category === '课后班' ? 'terracotta' : course.category === 'Camp' ? 'moon' : 'sun',
+    icon: course.category === '数学' ? '∑' : course.category === '美术' ? '艺' : course.category === '舞蹈' ? '舞' : course.category === '阅读' ? '读' : course.category === '课后班' ? '拾' : course.category === 'Camp' ? '月' : '文',
     desc: course.description || '课程介绍即将更新。',
     bookFee: (course.book_fee_cents || 0) / 100
   }
@@ -530,12 +530,12 @@ function timeline(items) {
 
 function statusCountTimeline(counts) {
   const items = [
-    ['submitted', counts.pending],
+    ['submitted', counts.submitted],
     ['accepted', counts.accepted],
     ['payment open', counts.paymentOpen],
     ['enrolled', counts.enrolled]
   ]
-  return `<div class="application-flow">${items.map((item, index) => `<div><b>${item[1]}</b><span>${item[0]}<small>Step ${index + 1}</small></span></div>`).join('')}</div>`
+  return `<div class="application-flow">${items.map((item) => `<div><b>${item[1]}</b><span>${item[0]}</span></div>`).join('')}</div>`
 }
 
 function progressTimeline(items) {
@@ -558,7 +558,7 @@ function applicationCards(apps) {
 
 function coursesPage() {
   const visibleCourses = courses.filter((course) => course.cat !== '课后班' && (S.role === 'admin' || course.status !== 'closed'))
-  const filterNames = ['全部', '中文', '数学', 'Camp']
+  const filterNames = ['全部', '中文', '数学', '美术', '舞蹈', '阅读', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
     ${termSelector()}
     ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
@@ -586,12 +586,13 @@ function courseEnrollmentSummary(courseList) {
 }
 
 function courseCard(course) {
+  const open = course.status !== 'closed'
   return `<article class="course-card" data-cat="${course.cat}" data-key="${course.title} ${course.en}">
     <div class="course-cover ${course.color}"><span>${course.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
       <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li></ul>
       <div class="course-footer"><div><strong>${usd(course.price)}</strong><small>${course.term}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}</small></div>
-        ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
+        ${S.role === 'admin' ? `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
       ${S.role === 'admin' ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
     </div>
@@ -706,14 +707,15 @@ function rosterPage() {
 
 function adminPage() {
   const apps = filteredApplications()
-  const pending = apps.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended'].includes(app.status)).length
-  const accepted = apps.filter((app) => app.status === 'accepted').length
-  const paymentOpen = apps.filter((app) => ['payment_open', 'invoiced', 'paid'].includes(app.status)).length
+  const activeApps = apps.filter((app) => !['withdrawn', 'declined'].includes(app.status))
+  const submitted = activeApps.length
+  const accepted = activeApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
+  const paymentOpen = activeApps.filter((app) => ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
   const enrolled = apps.filter((app) => app.status === 'enrolled').length
   return `${head('ADMIN DASHBOARD', '招生与运营总览', '处理申请、开放付款，并确认报名。', '<button class="button primary" data-page="applications">处理申请</button>')}
     ${termSelector()}
-    <div class="stat-grid admin-stats">${stat('审', 'submitted', String(pending), '待处理', 'gold')}${stat('✓', 'accepted', String(accepted), '已通过', 'green')}${stat('$', 'payment open', String(paymentOpen), '等待付款', 'rust')}${stat('人', 'enrolled', String(enrolled), '正式报名', 'blue')}</div>
-    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${statusCountTimeline({ pending, accepted, paymentOpen, enrolled })}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
+    <div class="stat-grid admin-stats">${stat('审', 'submitted', String(submitted), '总有效申请', 'gold')}${stat('✓', 'accepted', String(accepted), '已通过及之后', 'green')}${stat('$', 'payment open', String(paymentOpen), '付款开放及之后', 'rust')}${stat('人', 'enrolled', String(enrolled), '正式报名', 'blue')}</div>
+    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${statusCountTimeline({ submitted, accepted, paymentOpen, enrolled })}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
     <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>submitted / accepted / payment open / enrolled</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
 }
 
@@ -861,7 +863,7 @@ function courseModal(course = {}) {
     <form class="modal-content auth-form" id="course-form">
       <input type="hidden" id="course-id" value="${course.id || ''}">
       <label>课程名称<input class="field-input" id="course-title" required value="${courseDisplayTitle(course) || ''}" placeholder="马立平中文"></label>
-      <label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label>
+      <label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === '美术' ? 'selected' : ''}>美术</option><option ${course.cat === '舞蹈' ? 'selected' : ''}>舞蹈</option><option ${course.cat === '阅读' ? 'selected' : ''}>阅读</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label>
       <label>授课老师<select class="field-input" id="course-teacher">${teacherOptions}</select></label>
       <label>学期<select class="field-input" id="course-term">${termOptions}</select></label>
       <label>星期<input class="field-input" id="course-weekday" value="${course.weekday || ''}" placeholder="周六"></label>
@@ -953,6 +955,7 @@ function bind() {
     document.body.insertAdjacentHTML('beforeend', courseModal(course))
     modalBind()
   })
+  $$('[data-course-toggle]').forEach((button) => button.onclick = () => toggleCourseRegistration(button.dataset.courseToggle))
   $('[data-teacher-new]')?.addEventListener('click', () => {
     document.body.insertAdjacentHTML('beforeend', teacherModal())
     modalBind()
@@ -1151,6 +1154,24 @@ async function handleCourseSubmit(event) {
     toast('课程已保存')
   } catch (error) {
     toast(error.message || '课程保存失败')
+  }
+}
+
+async function toggleCourseRegistration(courseId) {
+  const course = courseById(courseId)
+  if (!course) return
+  const nextStatus = course.status === 'closed' ? 'open' : 'closed'
+  try {
+    if (isProductionConnected) {
+      await saveCourse({ ...course, category: course.cat, tuition: course.price, status: nextStatus })
+      await refreshRemoteData()
+    } else {
+      course.status = nextStatus
+    }
+    render()
+    toast(nextStatus === 'open' ? '课程报名已开放' : '课程报名已关闭')
+  } catch (error) {
+    toast(error.message || '课程状态更新失败')
   }
 }
 
