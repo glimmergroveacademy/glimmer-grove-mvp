@@ -34,6 +34,7 @@ const S = {
   role: 'parent',
   page: 'home',
   thread: 'cn1',
+  termFilter: 'all',
   authMode: 'login',
   loading: isProductionConnected,
   user: null,
@@ -228,6 +229,13 @@ const teacherEnrollments = () => {
   const teacher = currentTeacher()
   return teacher ? S.enrollments.filter((enrollment) => enrollment.teacherId === teacher.id) : []
 }
+const termMatches = (item) => S.termFilter === 'all' || !item.termId || item.termId === S.termFilter
+const filteredApplications = () => S.applications.filter(termMatches)
+const termSelector = () => {
+  if (S.role !== 'admin' || !S.terms.length) return ''
+  const options = ['<option value="all">全部学期</option>'].concat(S.terms.map((term) => `<option value="${term.id}" ${S.termFilter === term.id ? 'selected' : ''}>${term.name || `${term.year} ${term.season}`}</option>`)).join('')
+  return `<label class="field-label term-select">学期<select class="field-input" id="term-filter">${options}</select></label>`
+}
 
 function normalizeBirthdate(value) {
   if (!value) return ''
@@ -367,6 +375,7 @@ function mapRemoteApplication(app) {
     parentId: app.parent_id,
     parentEmail: activeParentEmail(),
     studentId: app.student_id,
+    termId: app.term_id,
     student: student.full_name || 'Student',
     grade: normalizeGradeLabel(student.grade),
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
@@ -408,6 +417,7 @@ function mapRemoteEnrollment(enrollment) {
     school: student.elementary_school || '',
     allergies: student.allergies || '无',
     courseId: enrollment.course_id,
+    termId: enrollment.term_id,
     courseTitle: course.title || '',
     teacherId: course.teacher_id || '',
     teacherName: course.teacher_name || '',
@@ -518,6 +528,16 @@ function timeline(items) {
   return `<div class="application-flow">${items.map((item, index) => `<div><b>${index + 1}</b><span>${item}</span></div>`).join('')}</div>`
 }
 
+function statusCountTimeline(counts) {
+  const items = [
+    ['submitted', counts.pending],
+    ['accepted', counts.accepted],
+    ['payment open', counts.paymentOpen],
+    ['enrolled', counts.enrolled]
+  ]
+  return `<div class="application-flow">${items.map((item, index) => `<div><b>${item[1]}</b><span>${item[0]}<small>Step ${index + 1}</small></span></div>`).join('')}</div>`
+}
+
 function progressTimeline(items) {
   return `<div class="application-flow">${items.map((item, index) => `<div class="progress-step ${item.state}"><b>${item.state === 'done' ? '✓' : index + 1}</b><span>${item.label}<small>${item.note}</small></span></div>`).join('')}</div>`
 }
@@ -540,6 +560,7 @@ function coursesPage() {
   const visibleCourses = courses.filter((course) => course.cat !== '课后班' && (S.role === 'admin' || course.status !== 'closed'))
   const filterNames = ['全部', '中文', '数学', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
+    ${termSelector()}
     ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
     <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
     <div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>`
@@ -555,10 +576,10 @@ function courseEnrollmentSummary(courseList) {
     }
   })
   const rows = [...groups.values()].map((group) => {
-    const courseApps = S.applications.filter((app) => app.courseIds.includes(group.course.id) && (group.grade === '-' || applicationCourseLevel(app) === group.grade))
+    const courseApps = filteredApplications().filter((app) => app.courseIds.includes(group.course.id) && (group.grade === '-' || applicationCourseLevel(app) === group.grade))
     const pending = courseApps.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(app.status)).length
     const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
-    const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === group.course.id && (group.grade === '-' || normalizeGradeLabel(enrollment.grade) === group.grade)).length
+    const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === group.course.id && termMatches(enrollment) && (group.grade === '-' || normalizeGradeLabel(enrollment.grade) === group.grade)).length
     return [group.subject, group.grade, String(courseApps.length), String(pending), String(accepted), String(enrolled)]
   })
   return `<section class="card table-card"><div class="section-title"><div><h2>课程人数</h2><p>按科目和年级统计，每个孩子算一人。</p></div></div>${table(rows, ['科目', '年级', '总申请', '待处理', '通过', '正式报名'])}</section>`
@@ -684,17 +705,22 @@ function rosterPage() {
 }
 
 function adminPage() {
-  const pending = S.applications.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended'].includes(app.status)).length
-  const paymentOpen = S.applications.filter((app) => app.status === 'payment_open').length
+  const apps = filteredApplications()
+  const pending = apps.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended'].includes(app.status)).length
+  const accepted = apps.filter((app) => app.status === 'accepted').length
+  const paymentOpen = apps.filter((app) => ['payment_open', 'invoiced', 'paid'].includes(app.status)).length
+  const enrolled = apps.filter((app) => app.status === 'enrolled').length
   return `${head('ADMIN DASHBOARD', '招生与运营总览', '处理申请、开放付款，并确认报名。', '<button class="button primary" data-page="applications">处理申请</button>')}
-    <div class="stat-grid admin-stats">${stat('审', '待处理申请', String(pending), 'submitted', 'gold')}${stat('✓', '已开放付款', String(paymentOpen), 'payment open', 'green')}${stat('$', '待收款', '$780', 'QuickPay/Zelle', 'rust')}${stat('人', '正式报名', String(S.enrolled.length), 'enrolled', 'blue')}</div>
-    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${timeline(['submitted', 'accepted', 'payment open', 'enrolled'])}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
+    ${termSelector()}
+    <div class="stat-grid admin-stats">${stat('审', 'submitted', String(pending), '待处理', 'gold')}${stat('✓', 'accepted', String(accepted), '已通过', 'green')}${stat('$', 'payment open', String(paymentOpen), '等待付款', 'rust')}${stat('人', 'enrolled', String(enrolled), '正式报名', 'blue')}</div>
+    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${statusCountTimeline({ pending, accepted, paymentOpen, enrolled })}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
     <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>submitted / accepted / payment open / enrolled</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
 }
 
 function applicationsPage() {
   return `${head('APPLICATIONS', '申请管理', '管理员在这里通过申请、撤回申请、开放付款，并确认报名。')}
-    <section class="card table-card"><div class="section-title"><div><h2>申请队列</h2><p>${S.applications.length} 个家庭申请</p></div><button class="button secondary" data-toast="生产版会导出 CSV">⇩ 导出</button></div>${applicationAdminTable()}</section>`
+    ${termSelector()}
+    <section class="card table-card"><div class="section-title"><div><h2>申请队列</h2><p>${filteredApplications().length} 个家庭申请</p></div><button class="button secondary" data-toast="生产版会导出 CSV">⇩ 导出</button></div>${applicationAdminTable()}</section>`
 }
 
 function transportPage() {
@@ -741,7 +767,7 @@ function transportStatusLabel(status) {
 }
 
 function applicationAdminTable() {
-  const visibleApps = S.applications.filter((app) => !['withdrawn', 'declined'].includes(app.status))
+  const visibleApps = filteredApplications().filter((app) => !['withdrawn', 'declined'].includes(app.status))
   const rows = visibleApps.map((app) => {
     const [label, labelClass] = adminAppLabel(app.status)
     return [app.id, app.parent, app.student, app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
@@ -889,6 +915,10 @@ function bind() {
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
   $$('[data-thread]').forEach((button) => button.onclick = () => { S.thread = button.dataset.thread; render() })
+  $('#term-filter')?.addEventListener('change', (event) => {
+    S.termFilter = event.target.value
+    render()
+  })
   $('.composer')?.addEventListener('submit', async (event) => {
     event.preventDefault()
     const input = $('#msg')
@@ -1343,6 +1373,7 @@ function modalBind(course) {
             parentId: S.user?.id,
             parentEmail: activeParentEmail(),
             studentId: `stu-${Math.floor(Math.random() * 9000 + 1000)}`,
+            termId: S.terms[0]?.id,
             student: draft.student.fullName,
             grade: draft.student.grade,
             courseIds: [course.id],
