@@ -101,7 +101,7 @@ const S = {
   messages: [
     ['cn1', '申老师', '今天 3:42 PM', '本周我们学习了“秋天”和“月亮”。请孩子们在家朗读课文第 3 页两遍。', 0],
     ['cn1', 'Ian', '今天 4:06 PM', '收到，谢谢申老师！Allison 很喜欢今天的故事。', 1],
-    ['office', '招生办公室', '昨天 6:18 PM', 'Open Day 会包含 15 分钟课堂观察和 10 分钟家长沟通。', 0]
+    ['office', '招生办公室', '昨天 6:18 PM', '我们收到申请后会尽快处理。如需补充信息，学校会联系你。', 0]
   ]
 }
 
@@ -186,10 +186,9 @@ const normalizeGradeLabel = (grade) => ({
 const applicationCourseLevel = (app) => normalizeGradeLabel(app.notes?.match(/课程级别[:：]\s*([^\n]+)/)?.[1]?.trim() || app.grade)
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const parentAppLabel = (status) => {
-  if (status === 'accepted') return ['报名成功', 'paid']
-  if (status === 'withdrawn') return ['已报满', 'pending']
-  if (status === 'declined') return ['未能报名', 'pending']
-  return appLabel(status)
+  if (['paid', 'enrolled'].includes(status)) return ['付款已完成', 'paid']
+  if (['payment_open', 'invoiced'].includes(status)) return ['付款已开放', 'paid']
+  return ['申请已提交', 'pending']
 }
 const adminAppLabel = (status) => {
   if (['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(status)) return ['submitted', 'pending']
@@ -200,20 +199,22 @@ const adminAppLabel = (status) => {
 }
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
 const parentSchoolStatus = (app) => {
-  if (canParentPay(app)) return '付款已开放'
-  if (['accepted', 'withdrawn', 'declined', 'paid', 'enrolled'].includes(app.status)) return '已处理'
-  return '处理中'
+  return parentAppLabel(app.status)[0]
+}
+const parentApplicationNote = (app) => {
+  if (['paid', 'enrolled'].includes(app.status)) return '付款已确认，报名已完成。'
+  if (canParentPay(app)) return '付款已开放，请查看付款说明并完成付款。'
+  return '申请已提交。学校会在有更新时通知你。'
 }
 const hasActiveCourseApplication = (studentId, courseId) => parentApplications().some((app) => app.studentId === studentId && app.courseIds.includes(courseId) && app.status !== 'declined')
 const parentProgress = (app) => {
   const status = app?.status
   const step3 = ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(status)
   const done3 = ['paid', 'enrolled'].includes(status)
-  const step2 = Boolean(status) && !step3
   return [
     { label: '提交申请', state: status ? 'done' : 'current', note: status ? '已完成' : '待提交' },
-    { label: '学校确认信息', state: step3 ? 'done' : step2 ? 'current' : 'locked', note: step3 ? '已完成' : step2 ? '处理中' : '未开始' },
-    { label: '付款，确认报名', state: done3 ? 'done' : step3 ? 'current' : 'locked', note: done3 ? '已完成' : step3 ? '进行中' : '未开放' }
+    { label: '付款已开放', state: done3 ? 'done' : step3 ? 'current' : 'locked', note: step3 ? '已开放' : '等待通知' },
+    { label: '付款已完成', state: done3 ? 'done' : 'locked', note: done3 ? '已完成' : '未完成' }
   ]
 }
 const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
@@ -301,7 +302,7 @@ function authScreen() {
       ${brand()}
       <span class="eyebrow">PARENT PORTAL</span>
       <h1>${isSignup ? '家长注册' : '家长登录'}</h1>
-      <p>${isSignup ? '创建家长账号后即可提交孩子申请。' : '登录后可以查看申请、Open Day 和付款状态。'}</p>
+      <p>${isSignup ? '创建家长账号后即可提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
       <form id="auth-form" class="auth-form">
         ${isSignup ? '<label>家长姓名<input id="auth-name" required placeholder="Parent full name"></label><label>电话<input id="auth-phone" placeholder="Phone"></label>' : ''}
         <label>Email<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
@@ -550,7 +551,7 @@ function applicationCards(apps) {
     return `<article class="application-card">
       <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
       <p class="item-meta">学校状态：${parentSchoolStatus(app)}</p>
-      <p class="item-meta">${app.notes}</p>
+      <p class="item-meta">${parentApplicationNote(app)}</p>
       ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<p class="tiny">付款尚未开放。学校确认后会在这里显示 QuickPay/Zelle 或 Stripe 付款入口。</p>'}
     </article>`
   }).join('')}</div>`
@@ -603,7 +604,7 @@ function messagesPage() {
   if (isProductionConnected) return portalMessagesPage()
   const names = { cn1: '马立平中文', math2: '新加坡数学', office: '招生办公室' }
   const msgs = S.messages.filter((message) => message[0] === S.thread)
-  return `${head('MESSAGES', '家校消息', '招生、Open Day、课程和班级沟通集中在一个安全的地方')}
+  return `${head('MESSAGES', '家校消息', '招生、课程和班级沟通集中在一个安全的地方')}
     <div class="messaging card">
       <aside class="thread-list"><div class="thread-head"><h3>对话</h3><button class="icon-button">＋</button></div>${[['office', '招生办公室', '管理员'], ['cn1', '马立平中文', '申老师'], ['math2', '新加坡数学', '杨老师']].map((thread) => `<button data-thread="${thread[0]}" class="${S.thread === thread[0] ? 'active' : ''}"><div class="mini-avatar">${thread[1][0]}</div><div><strong>${thread[1]}</strong><span>${thread[2]} · 点击查看消息</span></div></button>`).join('')}</aside>
       <section class="chat"><div class="chat-head"><div class="mini-avatar teacher">${names[S.thread][0]}</div><div><strong>${names[S.thread]}</strong><span>${S.thread === 'office' ? '招生沟通' : '12 位家长 · 老师'}</span></div></div><div class="chat-body"><div class="date-chip">今天</div>${msgs.length ? msgs.map((m) => `<div class="message ${m[4] ? 'mine' : ''}"><small>${m[1]} · ${m[2]}</small><p>${m[3]}</p></div>`).join('') : '<div class="empty-chat"><p>还没有消息</p></div>'}</div><form class="composer"><button type="button" class="icon-button">＋</button><input id="msg" placeholder="输入消息..."><button class="send-button">➤</button></form></section>
@@ -890,7 +891,7 @@ function invoiceModal(invoice) {
   const app = invoice.applicationId ? S.applications.find((item) => item.id === invoice.applicationId) : null
   const locked = app && !canParentPay(app)
   const lineItems = invoice.items?.length ? invoice.items.map((item) => [item.description, '1', usd(item.amount)]) : [[invoice.item, '1', usd(invoice.total)]]
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>DUE</small><strong>${invoice.due}</strong><span>${locked ? 'Payment locked' : 'Payment open'}</span></div></div>${table(lineItems, ['Description', 'Qty', 'Amount'])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校完成 Open Day 录取流程。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button><button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>DUE</small><strong>${invoice.due}</strong><span>${locked ? 'Payment locked' : 'Payment open'}</span></div></div>${table(lineItems, ['Description', 'Qty', 'Amount'])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校通知。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button><button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
 }
 
 function toast(text) {
