@@ -189,6 +189,11 @@ const parentAppLabel = (status) => {
   return appLabel(status)
 }
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
+const parentSchoolStatus = (app) => {
+  if (canParentPay(app)) return '付款已开放'
+  if (['accepted', 'withdrawn', 'declined', 'paid', 'enrolled'].includes(app.status)) return '已处理'
+  return '处理中'
+}
 const hasActiveCourseApplication = (studentId, courseId) => parentApplications().some((app) => app.studentId === studentId && app.courseIds.includes(courseId) && app.status !== 'declined')
 const parentProgress = (app) => {
   const status = app?.status
@@ -481,7 +486,7 @@ function home() {
       <div class="tree-art"><span>审</span><i></i><i></i><i></i></div>
     </section>
     <div class="stat-grid parent-stats">
-      ${stat('审', '申请状态', label, active ? '学校正在处理' : '等待提交', labelClass === 'paid' ? 'green' : 'gold')}
+      ${stat('审', '申请状态', label, active ? parentSchoolStatus(active) : '等待提交', labelClass === 'paid' ? 'green' : 'gold')}
       ${stat('讯', '学校通知', '请留意消息', '如需补充信息，学校会联系你', 'gold')}
       ${stat('$', '付款权限', active && canParentPay(active) ? '已开放' : '未开放', '确认后才显示付款', active && canParentPay(active) ? 'green' : 'rust')}
     </div>
@@ -515,7 +520,7 @@ function applicationCards(apps) {
     const invoice = S.invoices.find((item) => item.applicationId === app.id)
     return `<article class="application-card">
       <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
-      <p class="item-meta">学校状态：${canParentPay(app) ? '付款已开放' : '处理中'}</p>
+      <p class="item-meta">学校状态：${parentSchoolStatus(app)}</p>
       <p class="item-meta">${app.notes}</p>
       ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<p class="tiny">付款尚未开放。学校确认后会在这里显示 QuickPay/Zelle 或 Stripe 付款入口。</p>'}
     </article>`
@@ -708,17 +713,16 @@ function transportStatusLabel(status) {
 function applicationAdminTable() {
   const rows = S.applications.map((app) => {
     const [label, labelClass] = appLabel(app.status)
-    return [app.id, app.parent, app.student, app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), app.openDay, `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
+    return [app.id, app.parent, app.student, app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
   })
-  return table(rows, ['申请', '家长', '学生', '课程', 'Open Day', '状态', '操作'])
+  return table(rows, ['申请', '家长', '学生', '课程', '状态', '操作'])
 }
 
 function adminActions(app) {
   const controls = []
-  if (app.status === 'submitted') controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:invite">邀请</button>`)
-  if (app.status === 'open_day_invited') controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:attend">出席</button><button class="button secondary compact-action" data-app-action="${app.id}:noshow">No-show</button>`)
-  if (['open_day_attended', 'no_show'].includes(app.status)) controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:accept">录取</button><button class="button secondary compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button secondary compact-action" data-app-action="${app.id}:decline">拒绝</button>`)
-  if (['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted', 'accepted'].includes(app.status)) controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:withdraw">撤回</button>`)
+  if (['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(app.status)) {
+    controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button secondary compact-action" data-app-action="${app.id}:withdraw">撤回</button>`)
+  }
   if (app.status === 'accepted') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:openpay">开放付款</button>`)
   if (app.status === 'payment_open') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:confirm">确认收款</button>`)
   return `<div class="admin-actions">${controls.join('')}</div>`
