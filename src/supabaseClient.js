@@ -138,8 +138,11 @@ export async function withdrawParentApplication({ applicationId }) {
     .eq('parent_id', user.id)
     .in('status', ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'])
     .select('id, status')
-    .single()
+    .maybeSingle()
   if (error) throw error
+  if (!data) {
+    throw new Error('撤回失败：请确认这个申请属于当前家长账号，并且 Supabase 已添加家长撤回申请的 RLS policy。')
+  }
   return data
 }
 
