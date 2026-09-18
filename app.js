@@ -3,11 +3,9 @@ import {
   ensureCurrentUserProfile,
   getAuthState,
   loadPortalData,
-  sendPasswordReset,
   signInParent,
   signOutParent,
   signUpParent,
-  updateCurrentUserPassword,
   confirmManualPaymentForApplication,
   openPaymentForApplication,
   submitParentApplication,
@@ -160,7 +158,6 @@ const stat = (icon, label, value, note, color) => `<div class="stat-card"><div c
 
 function shell() {
   if (S.loading) return loadingScreen()
-  if (S.authMode === 'update-password') return passwordUpdateScreen()
   if (isProductionConnected && !S.user) return authScreen()
 
   return `<div class="app-shell">
@@ -190,38 +187,21 @@ function loadingScreen() {
 
 function authScreen() {
   const isSignup = S.authMode === 'signup'
-  const isForgot = S.authMode === 'forgot'
   return `<div class="auth-shell">
     <div class="auth-card">
       ${brand()}
       <span class="eyebrow">PARENT PORTAL</span>
-      <h1>${isForgot ? '找回密码' : isSignup ? '家长注册' : '家长登录'}</h1>
-      <p>${isForgot ? '输入账号邮箱，我们会发送重置密码邮件。' : isSignup ? '创建家长账号后即可提交孩子申请。' : '登录后可以查看申请、Open Day 和付款状态。'}</p>
+      <h1>${isSignup ? '家长注册' : '家长登录'}</h1>
+      <p>${isSignup ? '创建家长账号后即可提交孩子申请。' : '登录后可以查看申请、Open Day 和付款状态。'}</p>
       <form id="auth-form" class="auth-form">
         ${isSignup ? '<label>家长姓名<input id="auth-name" required placeholder="Parent full name"></label><label>电话<input id="auth-phone" placeholder="Phone"></label>' : ''}
         <label>Email<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
-        ${isForgot ? '' : `<label>Password<input id="auth-password" required type="password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" minlength="6" placeholder="至少 6 位"></label>`}
-        <button class="button primary wide" type="submit">${isForgot ? '发送重置邮件' : isSignup ? '注册' : '登录'}</button>
+        <label>Password<input id="auth-password" required type="password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" minlength="6" placeholder="至少 6 位"></label>
+        <button class="button primary wide" type="submit">${isSignup ? '注册' : '登录'}</button>
       </form>
-      <button class="text-button auth-toggle" data-auth-mode="${isSignup || isForgot ? 'login' : 'signup'}">${isSignup || isForgot ? '返回登录' : '还没有账号？创建家长账号'}</button>
-      ${!isSignup && !isForgot ? '<button class="text-button auth-toggle" data-auth-mode="forgot">忘记密码？</button>' : ''}
+      <button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>
+      ${!isSignup ? '<a class="text-button auth-toggle" href="/forgot-password">忘记密码？</a>' : ''}
       <p class="tiny">如果 Supabase 开启了 email confirmation，注册后需要先点邮件里的确认链接再登录。</p>
-    </div>
-  </div>`
-}
-
-function passwordUpdateScreen() {
-  return `<div class="auth-shell">
-    <div class="auth-card">
-      ${brand()}
-      <span class="eyebrow">PASSWORD RESET</span>
-      <h1>设置新密码</h1>
-      <p>请输入新密码。保存后可以用新密码重新登录。</p>
-      <form id="password-update-form" class="auth-form">
-        <label>新密码<input id="new-password" required type="password" autocomplete="new-password" minlength="6" placeholder="至少 6 位"></label>
-        <label>确认新密码<input id="confirm-password" required type="password" autocomplete="new-password" minlength="6" placeholder="再次输入新密码"></label>
-        <button class="button primary wide" type="submit">保存新密码</button>
-      </form>
     </div>
   </div>`
 }
@@ -529,7 +509,6 @@ function bind() {
     render()
   })
   $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
-  $('#password-update-form')?.addEventListener('submit', handlePasswordUpdate)
   $('[data-sign-out]')?.addEventListener('click', handleSignOut)
   $$('[data-page]').forEach((button) => button.onclick = () => { S.page = button.dataset.page; render() })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
@@ -577,14 +556,6 @@ async function handleAuthSubmit(event) {
   try {
     S.loading = true
     render()
-    if (S.authMode === 'forgot') {
-      await sendPasswordReset(email)
-      S.loading = false
-      S.authMode = 'login'
-      render()
-      toast('重置密码邮件已发送，请检查邮箱')
-      return
-    }
     const result = S.authMode === 'signup'
       ? await signUpParent({ email, password, fullName, phone })
       : await signInParent(email, password)
@@ -607,33 +578,6 @@ async function handleAuthSubmit(event) {
     S.loading = false
     render()
     toast(error.message || '登录失败')
-  }
-}
-
-async function handlePasswordUpdate(event) {
-  event.preventDefault()
-  const password = $('#new-password')?.value || ''
-  const confirmPassword = $('#confirm-password')?.value || ''
-  if (password !== confirmPassword) {
-    toast('两次输入的密码不一致')
-    return
-  }
-  try {
-    S.loading = true
-    render()
-    await updateCurrentUserPassword(password)
-    await signOutParent()
-    S.user = null
-    S.loading = false
-    S.authMode = 'login'
-    window.history.replaceState({}, '', window.location.pathname)
-    render()
-    toast('密码已更新，请重新登录')
-  } catch (error) {
-    S.loading = false
-    S.authMode = 'update-password'
-    render()
-    toast(error.message || '密码更新失败')
   }
 }
 
@@ -871,9 +815,6 @@ async function init() {
   try {
     const { user } = await getAuthState()
     S.user = user
-    if (window.location.hash.includes('type=recovery') || window.location.search.includes('type=recovery')) {
-      S.authMode = 'update-password'
-    }
     if (user) {
       const profile = await ensureCurrentUserProfile(user)
       S.role = profile?.role || 'parent'
