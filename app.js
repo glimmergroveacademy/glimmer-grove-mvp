@@ -130,6 +130,17 @@ const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : con
 const courseById = (id) => courses.find((course) => course.id === id)
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
+const parentProgress = (app) => {
+  const status = app?.status
+  const step3 = ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(status)
+  const done3 = ['paid', 'enrolled'].includes(status)
+  const step2 = Boolean(status) && !step3
+  return [
+    { label: '提交申请', state: status ? 'done' : 'current', note: status ? '已完成' : '待提交' },
+    { label: '学校确认信息', state: step3 ? 'done' : step2 ? 'current' : 'locked', note: step3 ? '已完成' : step2 ? '处理中' : '未开始' },
+    { label: '付款，确认报名', state: done3 ? 'done' : step3 ? 'current' : 'locked', note: done3 ? '已完成' : step3 ? '进行中' : '未开放' }
+  ]
+}
 const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
 const activeParentName = () => S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
 const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
@@ -383,7 +394,7 @@ function home() {
     </section>
     <section class="two-col">
       <div class="card"><div class="section-title"><h2>申请流程</h2><span class="pill">Status</span></div>
-        ${timeline(['提交申请', '学校确认信息', '等待学校通知', '付款开放', '付款确认后正式报名'])}
+        ${progressTimeline(parentProgress(active))}
       </div>
       <div class="card"><div class="section-title"><h2>最新通知</h2><span class="pill">2 条未读</span></div>
         <div class="notice"><div class="mini-avatar teacher">招</div><div><strong>招生办公室</strong><small>今天 3:42 PM</small><p>我们收到申请后会尽快处理。如需补充信息，学校会主动联系你。请先不要付款。</p></div></div>
@@ -394,6 +405,10 @@ function home() {
 
 function timeline(items) {
   return `<div class="application-flow">${items.map((item, index) => `<div><b>${index + 1}</b><span>${item}</span></div>`).join('')}</div>`
+}
+
+function progressTimeline(items) {
+  return `<div class="application-flow">${items.map((item, index) => `<div class="progress-step ${item.state}"><b>${item.state === 'done' ? '✓' : index + 1}</b><span>${item.label}<small>${item.note}</small></span></div>`).join('')}</div>`
 }
 
 function applicationCards(apps) {
