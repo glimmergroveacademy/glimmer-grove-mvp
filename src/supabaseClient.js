@@ -268,6 +268,21 @@ export async function signUpParent({ email, password, fullName, phone }) {
   return data
 }
 
+export async function sendPasswordReset(email) {
+  const supabase = await getSupabase()
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: window.location.origin
+  })
+  if (error) throw error
+}
+
+export async function updateCurrentUserPassword(password) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.auth.updateUser({ password })
+  if (error) throw error
+  return data
+}
+
 export async function signOutParent() {
   const supabase = await getSupabase()
   const { error } = await supabase.auth.signOut()
