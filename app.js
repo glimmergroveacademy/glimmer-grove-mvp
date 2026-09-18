@@ -123,6 +123,30 @@ const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
 const activeParentName = () => S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
 const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 
+function normalizeBirthdate(value) {
+  if (!value) return ''
+  const match = String(value).trim().match(/(\d{4})-(\d{2})-(\d{2})/)
+  if (!match) throw new Error('生日格式不正确，请重新选择日期')
+
+  const normalized = `${match[1]}-${match[2]}-${match[3]}`
+  const date = new Date(`${normalized}T00:00:00Z`)
+  const isValid =
+    date.getUTCFullYear() === Number(match[1]) &&
+    date.getUTCMonth() + 1 === Number(match[2]) &&
+    date.getUTCDate() === Number(match[3])
+
+  if (!isValid) throw new Error('生日日期不存在，请重新选择日期')
+  return normalized
+}
+
+function safeBirthdate(value) {
+  try {
+    return normalizeBirthdate(value)
+  } catch {
+    return ''
+  }
+}
+
 const brand = () => `<div class="brand"><div class="brand-mark">⌁</div><div><strong>拾光中文学校</strong><span>Glimmer Grove Academy</span></div></div>`
 const head = (eyebrow, title, subtitle, action = '') => `<div class="page-header"><div><span class="eyebrow">${eyebrow}</span><h1>${title}</h1><p>${subtitle}</p></div>${action}</div>`
 const stat = (icon, label, value, note, color) => `<div class="stat-card"><div class="stat-icon ${color}">${icon}</div><div><span>${label}</span><strong>${value}</strong><small>${note}</small></div></div>`
@@ -259,7 +283,7 @@ async function refreshRemoteData() {
     name: student.full_name,
     grade: student.grade,
     school: student.elementary_school,
-    birthdate: student.birthdate
+    birthdate: safeBirthdate(student.birthdate)
   }))
   S.applications = data.applications.map(mapRemoteApplication)
   S.invoices = data.invoices.map(mapRemoteInvoice)
@@ -581,7 +605,7 @@ function modalBind(course) {
       draft.student = {
         fullName: $('#student-name')?.value.trim(),
         grade: $('#student-grade')?.value.trim(),
-        birthdate: $('#student-birthdate')?.value || '',
+        birthdate: normalizeBirthdate($('#student-birthdate')?.value || ''),
         school: $('#student-school')?.value.trim(),
         allergies: $('#student-allergies')?.value.trim()
       }
