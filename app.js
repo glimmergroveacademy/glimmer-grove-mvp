@@ -38,6 +38,8 @@ const S = {
   uploads: [],
   teachers: [],
   terms: [],
+  profiles: [],
+  payments: [],
   enrollments: [],
   students: [
     { id: 'stu-allison', name: 'Allison Wang', grade: 'Grade 1', school: 'Cactus Ranch', birthdate: '2020-05-16' }
@@ -327,12 +329,27 @@ function mapRemoteEnrollment(enrollment) {
   }
 }
 
+function mapRemotePayment(payment) {
+  return {
+    id: payment.id,
+    invoiceId: payment.invoice_id,
+    applicationId: payment.invoices?.application_id || '',
+    student: payment.invoices?.students?.full_name || '',
+    provider: payment.provider,
+    amount: (payment.amount_cents || 0) / 100,
+    note: payment.note || '',
+    reference: payment.reference || '',
+    receivedAt: payment.received_at || ''
+  }
+}
+
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
   const data = await loadPortalData()
   if (data.courses.length) courses = data.courses.map(mapRemoteCourse)
   S.teachers = data.teachers || []
   S.terms = data.terms || []
+  S.profiles = data.profiles || []
   S.students = data.students.map((student) => ({
     id: student.id,
     name: student.full_name,
@@ -342,6 +359,7 @@ async function refreshRemoteData() {
   }))
   S.applications = data.applications.map(mapRemoteApplication)
   S.invoices = data.invoices.map(mapRemoteInvoice)
+  S.payments = (data.payments || []).map(mapRemotePayment)
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
 }
 
@@ -473,11 +491,14 @@ function teachersPage() {
   const rows = S.teachers.map((teacher) => [
     teacher.full_name,
     teacher.email || '未填写',
+    teacher.profile_id
+      ? '<span class="status paid">已绑定账号</span>'
+      : teacher.email ? '<span class="status pending">邮箱匹配模式</span>' : '<span class="status pending">未填写邮箱</span>',
     courses.filter((course) => course.teacherId === teacher.id).map((course) => course.title).join('<br>') || '暂未安排',
     `<span class="status ${teacher.active ? 'paid' : 'pending'}">${teacher.active ? 'Active' : 'Inactive'}</span>`
   ])
   return `${head('TEACHERS', '老师管理', '创建老师资料，并在课程管理中把老师分配到课程。', '<button class="button primary" data-teacher-new>＋ 新增老师</button>')}
-    <section class="card table-card"><div class="section-title"><div><h2>老师列表</h2><p>${S.teachers.length} 位老师</p></div></div>${table(rows, ['老师', 'Email', '负责课程', '状态'])}</section>`
+    <section class="card table-card"><div class="section-title"><div><h2>老师列表</h2><p>${S.teachers.length} 位老师 · 老师登录邮箱需与这里一致</p></div></div>${table(rows, ['老师', 'Email', '账号绑定', '负责课程', '状态'])}</section>`
 }
 
 function compactCourse(course) {
@@ -525,11 +546,15 @@ function adminActions(app) {
 }
 
 function enrollmentsPage() {
-  const rows = S.enrolled.map((courseId) => {
-    const course = courseById(courseId)
-    return ['Allison / Leo', course?.title || courseId, '2026 秋季', usd(course?.price || 0), '<span class="status paid">已确认</span>']
-  })
-  return `${head('ENROLLMENTS', '正式报名', '只有付款确认后，才从 application 转为 enrollment。', '<button class="button secondary">⇩ 导出 CSV</button>')}<section class="card">${table(rows, ['学生', '课程', '学期', '金额', '状态'])}</section>`
+  const rows = S.enrollments.map((enrollment) => [
+    enrollment.student,
+    enrollment.grade,
+    enrollment.courseTitle,
+    enrollment.teacherName || 'TBD',
+    enrollment.school,
+    `<span class="status paid">${enrollment.status}</span>`
+  ])
+  return `${head('ENROLLMENTS', '正式报名', '付款确认后生成的真实 enrollment 名单。', '<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}<section class="card table-card"><div class="section-title"><div><h2>正式报名名单</h2><p>${rows.length} 条 enrollment</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '老师', '学校', '状态']) : '<p class="muted">暂无正式报名。Admin 确认收款后会自动生成。</p>'}</section>`
 }
 
 function backupPage() {
@@ -539,7 +564,8 @@ function backupPage() {
     ['学生', S.students.length],
     ['申请', S.applications.length],
     ['正式报名', S.enrollments.length],
-    ['账单', S.invoices.length]
+    ['账单', S.invoices.length],
+    ['付款', S.payments.length]
   ]
   return `${head('BACKUP', '数据备份', '导出当前系统核心数据，适合保存到本地或上传到 Google Drive。', '<div class="admin-actions"><button class="button primary" data-backup-json>⇩ 导出 JSON</button><button class="button secondary" data-backup-csv>⇩ 导出 CSV</button></div>')}
     <div class="stat-grid admin-stats">${counts.map(([label, value], index) => stat(index % 2 ? '▣' : '✓', label, String(value), '当前已加载记录', index % 3 === 0 ? 'green' : index % 3 === 1 ? 'gold' : 'blue')).join('')}</div>
@@ -551,7 +577,8 @@ function backupPage() {
         ['students', '学生资料'],
         ['applications', '申请状态和 Open Day 信息'],
         ['enrollments', '正式报名名单'],
-        ['invoices', '账单和付款状态']
+        ['invoices', '账单和付款状态'],
+        ['payments', 'QuickPay/Zelle/Stripe 收款记录']
       ], ['数据集', '说明'])}
     </section>`
 }
@@ -739,6 +766,17 @@ function backupDatasets() {
       paid: invoice.paid,
       status: invoice.status,
       due: invoice.due
+    })),
+    payments: S.payments.map((payment) => ({
+      id: payment.id,
+      invoice_id: payment.invoiceId,
+      application_id: payment.applicationId,
+      student: payment.student,
+      provider: payment.provider,
+      amount: payment.amount,
+      reference: payment.reference,
+      note: payment.note,
+      received_at: payment.receivedAt
     }))
   }
 }
@@ -776,7 +814,8 @@ function exportBackupJson() {
       students: S.students.length,
       applications: S.applications.length,
       enrollments: S.enrollments.length,
-      invoices: S.invoices.length
+      invoices: S.invoices.length,
+      payments: S.payments.length
     },
     data: {
       courses: datasets.courses,
@@ -785,7 +824,8 @@ function exportBackupJson() {
       students: datasets.students,
       applications: datasets.applications,
       enrollments: datasets.enrollments,
-      invoices: datasets.invoices
+      invoices: datasets.invoices,
+      payments: datasets.payments
     }
   }
   downloadTextFile(`glimmer-grove-backup-${exportedAt.slice(0, 10)}.json`, JSON.stringify(payload, null, 2), 'application/json')
