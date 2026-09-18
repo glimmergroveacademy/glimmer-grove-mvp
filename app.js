@@ -26,7 +26,7 @@ let courses = [
 const roster = [
   ['Allison Wang', 'Grade 1', 'Ian / Shiqian', 'Cactus Ranch', '无'],
   ['Mia Chen', 'Grade 1', 'Sophia / David', 'Elsa England', '花生'],
-  ['Leo Zhang', 'K', 'Amy', 'Great Oaks', '无'],
+  ['Leo Zhang', 'Kindergarten', 'Amy', 'Great Oaks', '无'],
   ['Emma Liu', 'Grade 1', 'Kevin / Lisa', 'Sommer', '乳糖']
 ]
 
@@ -83,7 +83,7 @@ const S = {
       parentEmail: 'amy@example.com',
       studentId: 'stu-leo',
       student: 'Leo Zhang',
-      grade: 'K',
+      grade: 'Kindergarten',
       courseIds: ['after5'],
       status: 'payment_open',
       openDay: 'Sep 18 · 4:30 PM',
@@ -158,12 +158,13 @@ const courseDisplayTime = (course) => {
   if (['数学', '课后班', 'Camp'].includes(course.cat)) return '4:45-5:45 PM'
   return course.time || '时间待定'
 }
-const gradeLabels = ['PreK', 'K', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5']
+const gradeLabels = ['PreK', 'Kindergarten', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5']
 const normalizeGradeLabel = (grade) => ({
   'Pre-K': 'PreK',
   PreK: 'PreK',
-  K: 'K',
-  Kindergarten: 'K',
+  K: 'Kindergarten',
+  Kindergarten: 'Kindergarten',
+  Kindergarden: 'Kindergarten',
   '1st Grade': 'Grade 1',
   'First Grade': 'Grade 1',
   'Grade 1': 'Grade 1',
@@ -181,6 +182,7 @@ const normalizeGradeLabel = (grade) => ({
   'Fifth Grade': 'Grade 5',
   'Grade 5': 'Grade 5'
 })[grade] || grade || ''
+const applicationCourseLevel = (app) => normalizeGradeLabel(app.notes?.match(/课程级别[:：]\s*([^\n]+)/)?.[1]?.trim() || app.grade)
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const parentAppLabel = (status) => {
   if (status === 'accepted') return ['报名成功', 'paid']
@@ -544,14 +546,22 @@ function coursesPage() {
 }
 
 function courseEnrollmentSummary(courseList) {
-  const rows = courseList.map((course) => {
-    const courseApps = S.applications.filter((app) => app.courseIds.includes(course.id))
+  const groups = new Map()
+  courseList.forEach((course) => {
+    if (['中文', '数学'].includes(course.cat)) {
+      gradeLabels.forEach((grade) => groups.set(`${course.cat}:${grade}`, { subject: courseDisplayTitle(course), grade, course }))
+    } else {
+      groups.set(`${course.cat}:${course.id}`, { subject: courseDisplayTitle(course), grade: '-', course })
+    }
+  })
+  const rows = [...groups.values()].map((group) => {
+    const courseApps = S.applications.filter((app) => app.courseIds.includes(group.course.id) && (group.grade === '-' || applicationCourseLevel(app) === group.grade))
     const pending = courseApps.filter((app) => ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(app.status)).length
     const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
-    const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === course.id).length
-    return [courseDisplayTitle(course), course.cat, String(courseApps.length), String(pending), String(accepted), String(enrolled)]
+    const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === group.course.id && (group.grade === '-' || normalizeGradeLabel(enrollment.grade) === group.grade)).length
+    return [group.subject, group.grade, String(courseApps.length), String(pending), String(accepted), String(enrolled)]
   })
-  return `<section class="card table-card"><div class="section-title"><div><h2>课程人数</h2><p>按申请记录统计，每个孩子算一人。</p></div></div>${table(rows, ['课程', '类别', '总申请', '待处理', '通过', '正式报名'])}</section>`
+  return `<section class="card table-card"><div class="section-title"><div><h2>课程人数</h2><p>按科目和年级统计，每个孩子算一人。</p></div></div>${table(rows, ['科目', '年级', '总申请', '待处理', '通过', '正式报名'])}</section>`
 }
 
 function courseCard(course) {
@@ -712,7 +722,8 @@ function transportPage() {
 }
 
 function adminTransportPage() {
-  const rows = S.transportRequests.map((request) => {
+  const sortedRequests = [...S.transportRequests].sort((a, b) => (a.schoolName || '').localeCompare(b.schoolName || '') || (a.student || '').localeCompare(b.student || ''))
+  const rows = sortedRequests.map((request) => {
     const statusClass = request.status === 'approved' || request.status === 'active' ? 'paid' : 'pending'
     const actions = request.status === 'pending'
       ? `<div class="admin-actions"><button class="button secondary compact-action" data-transport-action="${request.id}:approved">批准</button><button class="button secondary compact-action" data-transport-action="${request.id}:declined">拒绝</button></div>`
