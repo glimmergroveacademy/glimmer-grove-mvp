@@ -11,15 +11,16 @@ import {
   confirmManualPaymentForApplication,
   openPaymentForApplication,
   saveTransportRequest,
+  sendPortalMessage,
   submitParentApplication,
   updateTransportRequestStatus,
   updateApplicationStatus
 } from './src/supabaseClient.js'
 
 let courses = [
-  { id: 'cn1', title: '马立平中文', en: 'Ma Liping Chinese', cat: '中文', teacher: '申老师', time: '周一、周三 4:00-5:00 PM', term: '2026 秋季 · 12周', price: 420, seats: 4, color: 'sun', icon: '文', desc: '识字、阅读、故事表达与文化活动。提交申请时再选择适合的课程级别。', bookFee: 80 },
-  { id: 'math2', title: '新加坡数学', en: 'Singapore Math', cat: '数学', teacher: '杨老师', time: '周二 4:15-5:15 PM', term: '2026 秋季 · 12周', price: 360, seats: 6, color: 'sage', icon: '∑', desc: '条形建模、逻辑推理与趣味数学挑战。提交申请时再选择适合的课程级别。', bookFee: 0 },
-  { id: 'camp', title: '中秋 Day Camp', en: 'Mid-Autumn Day Camp', cat: 'Camp', teacher: '肖老师', time: '9月21日 8:00 AM-5:00 PM', term: '单日活动', price: 120, seats: 9, color: 'moon', icon: '月', desc: '做月饼、创意手工、户外活动和桌游。', bookFee: 0 }
+  { id: 'cn1', title: '马立平中文', en: 'Ma Liping Chinese', cat: '中文', teacher: '申老师', time: '3:45-4:45 PM', term: '2026 秋季 · 12周', price: 420, seats: 4, color: 'sun', icon: '文', desc: '识字、阅读、故事表达与文化活动。提交申请时再选择适合的课程级别。', bookFee: 80 },
+  { id: 'math2', title: '新加坡数学', en: 'Singapore Math', cat: '数学', teacher: '杨老师', time: '4:45-5:45 PM', term: '2026 秋季 · 12周', price: 360, seats: 6, color: 'sage', icon: '∑', desc: '条形建模、逻辑推理与趣味数学挑战。提交申请时再选择适合的课程级别。', bookFee: 0 },
+  { id: 'camp', title: '中秋(09/21/2026) Day Camp', en: 'Mid-Autumn Day Camp', cat: 'Camp', teacher: '肖老师', time: '4:45-5:45 PM', term: '单日活动', price: 120, seats: 9, color: 'moon', icon: '月', desc: '做月饼、创意手工、户外活动和桌游。', bookFee: 0 }
 ]
 
 const roster = [
@@ -43,6 +44,7 @@ const S = {
   payments: [],
   enrollments: [],
   transportRequests: [],
+  portalMessages: [],
   students: [
     { id: 'stu-allison', name: 'Allison Wang', grade: 'Grade 1', school: 'Cactus Ranch', birthdate: '2020-05-16' }
   ],
@@ -104,8 +106,8 @@ const S = {
 
 const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
-  parent: [['home', '⌂', '首页'], ['courses', '册', '申请'], ['transport', '车', '接送'], ['messages', '◌', '消息'], ['gallery', '▧', '照片'], ['billing', '＄', '账单']],
-  teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息'], ['gallery', '▧', '照片']],
+  parent: [['home', '⌂', '首页'], ['courses', '册', '申请'], ['transport', '车', '接送'], ['messages', '◌', '消息'], ['billing', '＄', '账单']],
+  teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息']],
   admin: [['admin', '▦', '总览'], ['applications', '审', '申请'], ['transport', '车', '接送'], ['courses', '册', '课程'], ['teachers', '师', '老师'], ['enrollments', '人', '报名'], ['billing', '＄', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
 
@@ -125,7 +127,7 @@ const applicationLabels = {
 }
 
 const transportSchools = [
-  ['England', '$360 Full Semester / $85 per Month · 4.5 Months'],
+  ['Elsa England', '$360 Full Semester / $85 per Month · 4.5 Months'],
   ['Great Oak', '$360 Full Semester / $85 per Month · 4.5 Months'],
   ['Sommer', '$360 Full Semester / $85 per Month · 4.5 Months'],
   ['Brushy Creek', '$360 Full Semester / $85 per Month · 4.5 Months'],
@@ -133,7 +135,7 @@ const transportSchools = [
   ['Rutledge', '$550 Full Semester / $128 per Month · 4.5 Months'],
   ['Reagan', '$550 Full Semester / $128 per Month · 4.5 Months'],
   ['Cactus Ranch Elementary', '$470 Full Semester / $110 per Month · 4.5 Months'],
-  ['Basis (Cedar Park Campus)', '请联系学校确认价格']
+  ['Basis (Cedar Park Campus)', '$650 Full Semester / $150 per Month · 4.5 Months']
 ]
 
 const $ = (selector) => document.querySelector(selector)
@@ -145,9 +147,16 @@ const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : con
 const courseById = (id) => courses.find((course) => course.id === id)
 const courseDisplayTitle = (course) => {
   if (!course) return ''
-  if (course.cat === '中文') return course.title.replace(/\s*·\s*(Pre-K|K|一年级|二年级|三年级|四年级|五年级|First Grade|Second Grade|Third Grade|Fourth Grade|Fifth Grade|Grade\s*\d+).*$/i, '')
-  if (course.cat === '数学') return course.title.replace(/\s*·\s*(Pre-K|K|一年级|二年级|三年级|四年级|五年级|First Grade|Second Grade|Third Grade|Fourth Grade|Fifth Grade|Grade\s*\d+).*$/i, '')
+  if (course.cat === '中文') return '马立平中文'
+  if (course.cat === '数学') return '新加坡数学'
+  if (course.cat === 'Camp' && /中秋/i.test(course.title)) return '中秋(09/21/2026) Day Camp'
   return course.title
+}
+const courseDisplayTime = (course) => {
+  if (!course) return ''
+  if (course.cat === '中文') return '3:45-4:45 PM'
+  if (['数学', '课后班', 'Camp'].includes(course.cat)) return '4:45-5:45 PM'
+  return course.time || '时间待定'
 }
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
@@ -395,6 +404,22 @@ function mapRemoteTransportRequest(request) {
   }
 }
 
+function mapRemotePortalMessage(message) {
+  const sender = message.sender || {}
+  const parent = message.parent || {}
+  return {
+    id: message.id,
+    parentId: message.parent_id,
+    parent: parent.full_name || sender.full_name || 'Parent',
+    senderId: message.sender_id,
+    senderName: sender.full_name || 'Office',
+    senderRole: message.sender_role,
+    body: message.body,
+    createdAt: message.created_at,
+    timeLabel: new Date(message.created_at).toLocaleString()
+  }
+}
+
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
   const data = await loadPortalData()
@@ -414,6 +439,7 @@ async function refreshRemoteData() {
   S.payments = (data.payments || []).map(mapRemotePayment)
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
   S.transportRequests = (data.transportRequests || []).map(mapRemoteTransportRequest)
+  S.portalMessages = (data.portalMessages || []).map(mapRemotePortalMessage)
 }
 
 function home() {
@@ -468,8 +494,8 @@ function applicationCards(apps) {
 }
 
 function coursesPage() {
-  const visibleCourses = S.role === 'admin' ? courses : courses.filter((course) => course.status !== 'closed' && course.cat !== '课后班')
-  const filterNames = S.role === 'admin' ? ['全部', '中文', '数学', '课后班', 'Camp'] : ['全部', '中文', '数学', 'Camp']
+  const visibleCourses = courses.filter((course) => course.cat !== '课后班' && (S.role === 'admin' || course.status !== 'closed'))
+  const filterNames = ['全部', '中文', '数学', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
     <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
     <div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>`
@@ -478,8 +504,8 @@ function coursesPage() {
 function courseCard(course) {
   return `<article class="course-card" data-cat="${course.cat}" data-key="${course.title} ${course.en}">
     <div class="course-cover ${course.color}"><span>${course.icon}</span><i>${course.cat}</i></div>
-    <div class="course-body"><small>${course.en}</small><h2>${S.role === 'admin' ? course.title : courseDisplayTitle(course)}</h2><p>${course.desc}</p>
-      <ul><li>▣ ${course.time}</li><li>♙ ${course.teacher}</li></ul>
+    <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
+      <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li></ul>
       <div class="course-footer"><div><strong>${usd(course.price)}</strong><small>${course.term}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}</small></div>
         ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
@@ -489,12 +515,36 @@ function courseCard(course) {
 }
 
 function messagesPage() {
-  const names = { cn1: '马立平中文 · 一年级', math2: '新加坡数学 · 二年级', office: '招生办公室' }
+  if (isProductionConnected) return portalMessagesPage()
+  const names = { cn1: '马立平中文', math2: '新加坡数学', office: '招生办公室' }
   const msgs = S.messages.filter((message) => message[0] === S.thread)
   return `${head('MESSAGES', '家校消息', '招生、Open Day、课程和班级沟通集中在一个安全的地方')}
     <div class="messaging card">
-      <aside class="thread-list"><div class="thread-head"><h3>对话</h3><button class="icon-button">＋</button></div>${[['office', '招生办公室', '管理员'], ['cn1', '马立平中文 · 一年级', '申老师'], ['math2', '新加坡数学 · 二年级', '杨老师']].map((thread) => `<button data-thread="${thread[0]}" class="${S.thread === thread[0] ? 'active' : ''}"><div class="mini-avatar">${thread[1][0]}</div><div><strong>${thread[1]}</strong><span>${thread[2]} · 点击查看消息</span></div></button>`).join('')}</aside>
+      <aside class="thread-list"><div class="thread-head"><h3>对话</h3><button class="icon-button">＋</button></div>${[['office', '招生办公室', '管理员'], ['cn1', '马立平中文', '申老师'], ['math2', '新加坡数学', '杨老师']].map((thread) => `<button data-thread="${thread[0]}" class="${S.thread === thread[0] ? 'active' : ''}"><div class="mini-avatar">${thread[1][0]}</div><div><strong>${thread[1]}</strong><span>${thread[2]} · 点击查看消息</span></div></button>`).join('')}</aside>
       <section class="chat"><div class="chat-head"><div class="mini-avatar teacher">${names[S.thread][0]}</div><div><strong>${names[S.thread]}</strong><span>${S.thread === 'office' ? '招生沟通' : '12 位家长 · 老师'}</span></div></div><div class="chat-body"><div class="date-chip">今天</div>${msgs.length ? msgs.map((m) => `<div class="message ${m[4] ? 'mine' : ''}"><small>${m[1]} · ${m[2]}</small><p>${m[3]}</p></div>`).join('') : '<div class="empty-chat"><p>还没有消息</p></div>'}</div><form class="composer"><button type="button" class="icon-button">＋</button><input id="msg" placeholder="输入消息..."><button class="send-button">➤</button></form></section>
+    </div>`
+}
+
+function portalMessagesPage() {
+  const parentIds = [...new Set(S.portalMessages.map((message) => message.parentId).filter(Boolean))]
+  if (S.role === 'parent') {
+    S.thread = S.user?.id || 'office'
+  } else if (S.role === 'admin' && (!S.thread || S.thread === 'office' || !parentIds.includes(S.thread))) {
+    S.thread = parentIds[0] || ''
+  }
+  const activeParentId = S.role === 'admin' ? S.thread : S.user?.id
+  const msgs = S.portalMessages.filter((message) => message.parentId === activeParentId)
+  const activeParentName = msgs[0]?.parent || '家长'
+  const threads = S.role === 'admin'
+    ? parentIds.map((parentId) => {
+      const latest = [...S.portalMessages].reverse().find((message) => message.parentId === parentId)
+      return [parentId, latest?.parent || '家长', latest?.body || '点击查看消息']
+    })
+    : [['office', '招生办公室', '招生沟通']]
+  return `${head('MESSAGES', '家校消息', '家长和招生办公室的消息会保存到系统里。')}
+    <div class="messaging card">
+      <aside class="thread-list"><div class="thread-head"><h3>对话</h3></div>${threads.length ? threads.map((thread) => `<button data-thread="${thread[0]}" class="${(S.role === 'admin' ? S.thread === thread[0] : true) ? 'active' : ''}"><div class="mini-avatar">${initials(thread[1])}</div><div><strong>${thread[1]}</strong><span>${thread[2]}</span></div></button>`).join('') : '<p class="muted" style="padding:18px">暂无消息</p>'}</aside>
+      <section class="chat"><div class="chat-head"><div class="mini-avatar teacher">${S.role === 'admin' ? initials(activeParentName) : '招'}</div><div><strong>${S.role === 'admin' ? activeParentName : '招生办公室'}</strong><span>${S.role === 'admin' ? '家长对话' : '招生沟通'}</span></div></div><div class="chat-body"><div class="date-chip">消息记录</div>${msgs.length ? msgs.map((m) => `<div class="message ${m.senderId === S.user?.id ? 'mine' : ''}"><small>${m.senderName} · ${m.timeLabel}</small><p>${m.body}</p></div>`).join('') : '<div class="empty-chat"><p>还没有消息</p></div>'}</div><form class="composer"><button type="button" class="icon-button">＋</button><input id="msg" placeholder="${S.role === 'admin' && !activeParentId ? '暂无家长消息' : '输入消息...'}" ${S.role === 'admin' && !activeParentId ? 'disabled' : ''}><button class="send-button" ${S.role === 'admin' && !activeParentId ? 'disabled' : ''}>➤</button></form></section>
     </div>`
 }
 
@@ -540,8 +590,8 @@ function teacherPage() {
       <section class="card"><div class="section-title"><div><h2>未绑定老师资料</h2><p>当前登录邮箱：${S.user?.email || 'unknown'}</p></div></div><p class="tiny">管理员需要在“老师管理”里新增老师，并填写同一个 email，然后在课程管理中把课程分配给这位老师。</p></section>`
   }
   return `${head('TEACHER WORKSPACE', '老师工作台', `${teacher?.full_name || '老师'} 只能看到自己负责的课程和学生。`)}
-    <div class="stat-grid">${stat('册', '我的课程', String(ownCourses.length || courses.slice(0, 2).length), '已分配课程', 'green')}${stat('人', '我的学生', String(ownEnrollments.length || roster.length), '正式报名名单', 'gold')}${stat('▧', '作业/照片', '待发布', '本周更新', 'rust')}</div>
-    <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2><span>日</span></div>${(ownCourses.length ? ownCourses : courses.slice(0, 2)).map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="gallery"><b>▧</b><strong>上传作业/照片</strong><span>发布本周课堂内容</span></button></div></section>`
+    <div class="stat-grid">${stat('册', '我的课程', String(ownCourses.length || courses.slice(0, 2).length), '已分配课程', 'green')}${stat('人', '我的学生', String(ownEnrollments.length || roster.length), '正式报名名单', 'gold')}${stat('◌', '消息', '可用', '家校沟通', 'rust')}</div>
+    <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2><span>日</span></div>${(ownCourses.length ? ownCourses : courses.slice(0, 2)).map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="messages"><b>◌</b><strong>打开消息</strong><span>查看家校沟通</span></button></div></section>`
 }
 
 function teachersPage() {
@@ -551,7 +601,7 @@ function teachersPage() {
     teacher.profile_id
       ? '<span class="status paid">已绑定账号</span>'
       : teacher.email ? '<span class="status pending">邮箱匹配模式</span>' : '<span class="status pending">未填写邮箱</span>',
-    courses.filter((course) => course.teacherId === teacher.id).map((course) => course.title).join('<br>') || '暂未安排',
+    courses.filter((course) => course.teacherId === teacher.id).map(courseDisplayTitle).join('<br>') || '暂未安排',
     `<span class="status ${teacher.active ? 'paid' : 'pending'}">${teacher.active ? 'Active' : 'Inactive'}</span>`
   ])
   return `${head('TEACHERS', '老师管理', '创建老师资料，并在课程管理中把老师分配到课程。', '<button class="button primary" data-teacher-new>＋ 新增老师</button>')}
@@ -559,7 +609,7 @@ function teachersPage() {
 }
 
 function compactCourse(course) {
-  return `<div class="compact-course"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${course.title}</strong><span>◷ ${course.time}</span><small>${course.teacher}</small></div><b>›</b></div>`
+  return `<div class="compact-course"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>◷ ${courseDisplayTime(course)}</span><small>${course.teacher}</small></div><b>›</b></div>`
 }
 
 function rosterPage() {
@@ -575,7 +625,7 @@ function adminPage() {
   const paymentOpen = S.applications.filter((app) => app.status === 'payment_open').length
   return `${head('ADMIN DASHBOARD', '招生与运营总览', '围绕 Open Day 的申请审批、账单和付款确认。', '<button class="button primary" data-page="applications">处理申请</button>')}
     <div class="stat-grid admin-stats">${stat('审', '待处理申请', String(pending), 'Open Day / 决策', 'gold')}${stat('✓', '已开放付款', String(paymentOpen), '等待付款', 'green')}${stat('$', '待收款', '$780', 'QuickPay/Zelle', 'rust')}${stat('人', '正式报名', String(S.enrolled.length), '付款确认后生成', 'blue')}</div>
-    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Open Day</span></div>${timeline(['Submitted', 'Invited', 'Attended', 'Accepted', 'Payment open', 'Enrolled'])}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.map((course) => `<div class="capacity-row"><div><strong>${course.title}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
+    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Open Day</span></div>${timeline(['Submitted', 'Invited', 'Attended', 'Accepted', 'Payment open', 'Enrolled'])}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
     <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>点击进入申请管理完成 Open Day 决策</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
 }
 
@@ -601,7 +651,6 @@ function transportPage() {
         <label>孩子<select class="field-input" id="transport-student" required>${studentOptions || '<option value="">请先添加孩子</option>'}</select></label>
         <label>学校<select class="field-input" id="transport-school" required>${schoolOptions}</select></label>
         <div class="demo-payment"><b>$</b><div><strong>接送价格</strong><span id="transport-price">${firstPrice}</span></div></div>
-        <label>服务类型<select class="field-input" id="transport-type"><option>放学接送</option><option>Camp 接送</option><option>临时接送</option></select></label>
         <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
         <button class="button primary wide" type="submit">提交申请</button>
       </form>
@@ -630,7 +679,7 @@ function transportStatusLabel(status) {
 function applicationAdminTable() {
   const rows = S.applications.map((app) => {
     const [label, labelClass] = appLabel(app.status)
-    return [app.id, app.parent, app.student, app.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('<br>'), app.openDay, `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
+    return [app.id, app.parent, app.student, app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), app.openDay, `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
   })
   return table(rows, ['申请', '家长', '学生', '课程', 'Open Day', '状态', '操作'])
 }
@@ -686,10 +735,10 @@ function backupPage() {
 
 function applicationModal(course) {
   const selectedStudent = S.students.find((student) => !hasActiveCourseApplication(student.id, course.id)) || null
-  const gradeOptions = ['Pre-K', 'K', 'First Grade', 'Second Grade', 'Third Grade', 'Fourth Grade', 'Fifth Grade']
+  const gradeOptions = ['Pre-K', 'K', '1st Grade', '2nd Grade', '3rd Grade', '4th Grade', '5th Grade']
     .map((grade) => `<option value="${grade}" ${selectedStudent?.grade === grade ? 'selected' : ''}>${grade}</option>`)
     .join('')
-  const levelOptions = ['Pre-K', 'K', 'First Grade', 'Second Grade', 'Third Grade', 'Fourth Grade', 'Fifth Grade']
+  const levelOptions = ['Pre-K', 'K', '1st Grade', '2nd Grade', '3rd Grade', '4th Grade', '5th Grade']
     .map((grade) => `<option value="${grade}">${grade}</option>`)
     .join('')
   const needsCourseLevel = ['中文', '数学'].includes(course.cat)
@@ -704,13 +753,12 @@ function applicationModal(course) {
     : '<p class="tiny">请先填写孩子信息。以后同一个家长账号可以继续添加其他孩子。</p>'
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">APPLICATION</span><h2>提交申请</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="steps"><span class="active">1 学生</span><i></i><span>2 意向</span><i></i><span>3 提交</span></div>
-    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>${course.time}</span></div></div>
+    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>${courseDisplayTime(course)}</span></div></div>
       ${studentPicker}
       <label class="field-label">学生姓名</label><input class="field-input" id="student-name" required placeholder="Student full name" value="${selectedStudent?.name || ''}">
       <label class="field-label">年级</label><select class="field-input" id="student-grade" required><option value="">请选择年级</option>${gradeOptions}</select>
       ${courseLevelField}
       <label class="field-label">生日</label><input class="field-input" id="student-birthdate" type="date" value="${selectedStudent?.birthdate || ''}">
-      <label class="field-label">学校</label><input class="field-input" id="student-school" placeholder="Elementary school" value="${selectedStudent?.school || ''}">
       <label class="field-label">过敏 / 注意事项</label><input class="field-input" id="student-allergies" placeholder="None">
     </div>
     <div class="modal-actions"><button class="button secondary" data-close>取消</button><button class="button primary wide" id="next">继续</button></div></div></div>`
@@ -722,8 +770,8 @@ function courseModal(course = {}) {
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">COURSE</span><h2>${course.id ? '编辑课程' : '新建课程'}</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="course-form">
       <input type="hidden" id="course-id" value="${course.id || ''}">
-      <label>课程名称<input class="field-input" id="course-title" required value="${course.title || ''}" placeholder="马立平中文 · 一年级"></label>
-      <label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === '课后班' ? 'selected' : ''}>课后班</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label>
+      <label>课程名称<input class="field-input" id="course-title" required value="${courseDisplayTitle(course) || ''}" placeholder="马立平中文"></label>
+      <label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label>
       <label>授课老师<select class="field-input" id="course-teacher">${teacherOptions}</select></label>
       <label>学期<select class="field-input" id="course-term">${termOptions}</select></label>
       <label>星期<input class="field-input" id="course-weekday" value="${course.weekday || ''}" placeholder="周六"></label>
@@ -777,10 +825,20 @@ function bind() {
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
   $$('[data-thread]').forEach((button) => button.onclick = () => { S.thread = button.dataset.thread; render() })
-  $('.composer')?.addEventListener('submit', (event) => {
+  $('.composer')?.addEventListener('submit', async (event) => {
     event.preventDefault()
     const input = $('#msg')
-    if (input.value.trim()) {
+    const body = input.value.trim()
+    if (!body) return
+    if (isProductionConnected) {
+      try {
+        await sendPortalMessage({ parentId: S.role === 'admin' ? S.thread : S.user?.id, body })
+        await refreshRemoteData()
+        render()
+      } catch (error) {
+        toast(error.message || '消息发送失败')
+      }
+    } else {
       S.messages.push([S.thread, S.role === 'teacher' ? '申老师' : S.role === 'admin' ? '学校管理员' : 'Ian', '刚刚', input.value, 1])
       render()
     }
@@ -835,11 +893,11 @@ function backupDatasets() {
   return {
     courses: courses.map((course) => ({
       id: course.id,
-      title: course.title,
+      title: courseDisplayTitle(course),
       category: course.cat,
       teacher: course.teacher,
       term: course.term,
-      time: course.time,
+      time: courseDisplayTime(course),
       tuition: course.price,
       book_fee: course.bookFee,
       status: course.status || 'open'
@@ -862,7 +920,7 @@ function backupDatasets() {
       parent: app.parent,
       student: app.student,
       grade: app.grade,
-      courses: app.courseIds.map((id) => courseById(id)?.title || id).join('; '),
+      courses: app.courseIds.map((id) => courseDisplayTitle(courseById(id)) || id).join('; '),
       status: app.status,
       notes: app.notes,
       created_at: app.createdAt
@@ -1029,7 +1087,7 @@ async function handleTransportSubmit(event) {
     const payload = {
       studentId,
       schoolName: $('#transport-school')?.value.trim(),
-      serviceType: $('#transport-type')?.value,
+      serviceType: '放学接送',
       scheduleNote: $('#transport-note')?.value.trim()
     }
     if (!payload.schoolName) throw new Error('请填写学校')
@@ -1150,7 +1208,7 @@ function modalBind(course) {
       $('#student-name').value = student.name || ''
       $('#student-grade').value = student.grade || ''
       $('#student-birthdate').value = student.birthdate || ''
-      $('#student-school').value = student.school || ''
+      if ($('#student-school')) $('#student-school').value = student.school || ''
       $$('[data-student-pick]').forEach((item) => item.classList.toggle('selected', item === button))
     }
   })
@@ -1159,7 +1217,7 @@ function modalBind(course) {
     $('#student-name').value = ''
     $('#student-grade').value = ''
     $('#student-birthdate').value = ''
-    $('#student-school').value = ''
+    if ($('#student-school')) $('#student-school').value = ''
     $$('[data-student-pick]').forEach((item) => item.classList.remove('selected'))
   })
   $('#next').onclick = async () => {
