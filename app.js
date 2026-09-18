@@ -11,7 +11,8 @@ import {
   confirmManualPaymentForApplication,
   openPaymentForApplication,
   submitParentApplication,
-  updateApplicationStatus
+  updateApplicationStatus,
+  withdrawParentApplication
 } from './src/supabaseClient.js'
 
 let courses = [
@@ -118,7 +119,8 @@ const applicationLabels = {
   payment_open: ['付款已开放', 'paid'],
   invoiced: ['账单已生成', 'pending'],
   paid: ['已付款', 'paid'],
-  enrolled: ['报名完成', 'paid']
+  enrolled: ['报名完成', 'paid'],
+  withdrawn: ['已撤回', 'pending']
 }
 
 const $ = (selector) => document.querySelector(selector)
@@ -130,6 +132,7 @@ const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : con
 const courseById = (id) => courses.find((course) => course.id === id)
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
+const canParentWithdraw = (app) => ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(app.status)
 const parentProgress = (app) => {
   const status = app?.status
   const step3 = ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(status)
@@ -416,11 +419,15 @@ function applicationCards(apps) {
   return `<div class="application-list">${apps.map((app) => {
     const [label, labelClass] = appLabel(app.status)
     const invoice = S.invoices.find((item) => item.applicationId === app.id)
+    const withdrawButton = canParentWithdraw(app)
+      ? `<button class="button secondary" data-withdraw-application="${app.id}">撤回申请</button>`
+      : ''
     return `<article class="application-card">
       <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
       <p class="item-meta">学校状态：${canParentPay(app) ? '付款已开放' : '处理中'}</p>
       <p class="item-meta">${app.notes}</p>
       ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<p class="tiny">付款尚未开放。学校确认后会在这里显示 QuickPay/Zelle 或 Stripe 付款入口。</p>'}
+      ${withdrawButton}
     </article>`
   }).join('')}</div>`
 }
@@ -600,6 +607,9 @@ function backupPage() {
 
 function applicationModal(course) {
   const selectedStudent = S.students[0]
+  const gradeOptions = ['Pre-K', 'K', 'First Grade', 'Second Grade', 'Third Grade', 'Fourth Grade', 'Fifth Grade']
+    .map((grade) => `<option value="${grade}" ${selectedStudent?.grade === grade ? 'selected' : ''}>${grade}</option>`)
+    .join('')
   const studentPicker = S.students.length
     ? `<label class="field-label">选择孩子</label><div class="student-picker">${S.students.map((student, index) => `<button class="student-option ${index === 0 ? 'selected' : ''}" data-student-pick="${student.id}"><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${student.grade || '年级待填'} · ${student.school || '学校待填'}</span></div></button>`).join('')}<button class="add-child" data-student-new>＋ 添加另一个孩子</button></div>`
     : '<p class="tiny">请先填写孩子信息。以后同一个家长账号可以继续添加其他孩子。</p>'
@@ -608,7 +618,7 @@ function applicationModal(course) {
     <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${course.title}</strong><span>${course.time}</span></div></div>
       ${studentPicker}
       <label class="field-label">学生姓名</label><input class="field-input" id="student-name" required placeholder="Student full name" value="${selectedStudent?.name || ''}">
-      <label class="field-label">年级</label><input class="field-input" id="student-grade" required placeholder="Grade 1" value="${selectedStudent?.grade || ''}">
+      <label class="field-label">年级</label><select class="field-input" id="student-grade" required><option value="">请选择年级</option>${gradeOptions}</select>
       <label class="field-label">生日</label><input class="field-input" id="student-birthdate" type="date" value="${selectedStudent?.birthdate || ''}">
       <label class="field-label">学校</label><input class="field-input" id="student-school" placeholder="Elementary school" value="${selectedStudent?.school || ''}">
       <label class="field-label">过敏 / 注意事项</label><input class="field-input" id="student-allergies" placeholder="None">
@@ -718,6 +728,7 @@ function bind() {
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
+  $$('[data-withdraw-application]').forEach((button) => button.onclick = () => withdrawApplication(button.dataset.withdrawApplication))
   $('[data-backup-json]')?.addEventListener('click', exportBackupJson)
   $('[data-backup-csv]')?.addEventListener('click', exportBackupCsv)
   $('#photos')?.addEventListener('change', (event) => {
@@ -1161,6 +1172,33 @@ async function updateApplication(payload) {
 
   render()
   toast('申请状态已更新')
+}
+
+async function withdrawApplication(applicationId) {
+  const app = S.applications.find((item) => item.id === applicationId)
+  if (!app || !canParentWithdraw(app)) {
+    toast('这个申请当前不能由家长撤回，请联系学校')
+    return
+  }
+  if (!window.confirm('确定要撤回这个申请吗？撤回后可以重新提交。')) return
+
+  if (isProductionConnected) {
+    try {
+      await withdrawParentApplication({ applicationId })
+      await refreshRemoteData()
+      render()
+      toast('申请已撤回')
+    } catch (error) {
+      toast(error.message || '撤回申请失败')
+    }
+    return
+  }
+
+  app.status = 'withdrawn'
+  app.paymentOpen = false
+  app.notes = '家长已撤回申请。'
+  render()
+  toast('申请已撤回')
 }
 
 async function init() {

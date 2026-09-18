@@ -121,6 +121,28 @@ export async function updateApplicationStatus({ applicationId, status }) {
   return data
 }
 
+export async function withdrawParentApplication({ applicationId }) {
+  const supabase = await getSupabase()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录家长账号')
+
+  const now = new Date().toISOString()
+  const { data, error } = await supabase
+    .from('applications')
+    .update({
+      status: 'withdrawn',
+      updated_at: now,
+      parent_notes: '家长已撤回申请。'
+    })
+    .eq('id', applicationId)
+    .eq('parent_id', user.id)
+    .in('status', ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'])
+    .select('id, status')
+    .single()
+  if (error) throw error
+  return data
+}
+
 export async function openPaymentForApplication({ applicationId }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()
@@ -434,7 +456,7 @@ export async function submitParentApplication({ user, student, course, note, bus
     .eq('term_id', term.id)
     .maybeSingle()
   if (existingApplicationError) throw existingApplicationError
-  if (existingApplication && existingApplication.status !== 'submitted') {
+  if (existingApplication && !['submitted', 'withdrawn'].includes(existingApplication.status)) {
     throw new Error('这个孩子本学期的申请已进入审核流程，请联系学校调整课程')
   }
 
@@ -454,6 +476,21 @@ export async function submitParentApplication({ user, student, course, note, bus
       .single()
     if (applicationError) throw applicationError
     application = newApplication
+  } else if (application.status === 'withdrawn') {
+    const { data: restoredApplication, error: restoreError } = await supabase
+      .from('applications')
+      .update({
+        status: 'submitted',
+        requested_bus_service: Boolean(busService),
+        parent_notes: [note, `Requested course: ${courseTitle}`].filter(Boolean).join('\n'),
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', application.id)
+      .eq('parent_id', user.id)
+      .select('id, status, created_at')
+      .single()
+    if (restoreError) throw restoreError
+    application = restoredApplication
   }
 
   if (course.id && /^[0-9a-f-]{36}$/i.test(course.id)) {
