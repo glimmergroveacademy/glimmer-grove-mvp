@@ -449,6 +449,9 @@ for update using (parent_id = auth.uid()) with check (parent_id = auth.uid());
 create policy "teachers visible to signed-in users" on public.teachers
 for select using (auth.uid() is not null);
 
+create policy "admins manage teachers" on public.teachers
+for all using (public.is_admin()) with check (public.is_admin());
+
 create policy "courses readable by signed-in users" on public.courses
 for select using (auth.uid() is not null);
 

@@ -16,17 +16,81 @@ export async function loadPortalData() {
   const supabase = await getSupabase()
   if (!supabase) return null
 
-  const [{ data: courses }, { data: students }, { data: applications }, { data: invoices }] = await Promise.all([
-    supabase.from('courses').select('*, terms(name, season, year)').eq('status', 'open').order('created_at'),
+  const [{ data: courses }, { data: teachers }, { data: terms }, { data: students }, { data: applications }, { data: invoices }, { data: enrollments }] = await Promise.all([
+    supabase.from('courses').select('*, terms(name, season, year)').order('created_at'),
+    supabase.from('teachers').select('*').order('full_name'),
+    supabase.from('terms').select('*').order('starts_on', { ascending: false }),
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
       .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
       .order('created_at', { ascending: false }),
-    supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false })
+    supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false }),
+    supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false })
   ])
 
-  return { courses: courses || [], students: students || [], applications: applications || [], invoices: invoices || [] }
+  return { courses: courses || [], teachers: teachers || [], terms: terms || [], students: students || [], applications: applications || [], invoices: invoices || [], enrollments: enrollments || [] }
+}
+
+export async function saveTeacher({ fullName, email, active = true }) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase
+    .from('teachers')
+    .insert({
+      full_name: fullName,
+      email: email || '',
+      active: Boolean(active)
+    })
+    .select('*')
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function saveCourse(course) {
+  const supabase = await getSupabase()
+  let termId = course.termId
+  if (!termId) {
+    const { data: term, error: termError } = await supabase
+      .from('terms')
+      .select('id')
+      .eq('status', 'active')
+      .order('starts_on', { ascending: false })
+      .limit(1)
+      .single()
+    if (termError) throw termError
+    termId = term.id
+  }
+
+  const teacher = course.teacherId
+    ? await supabase.from('teachers').select('id, full_name').eq('id', course.teacherId).maybeSingle()
+    : { data: null, error: null }
+  if (teacher.error) throw teacher.error
+
+  const payload = {
+    term_id: termId,
+    title: course.title,
+    category: course.category,
+    teacher_id: teacher.data?.id || null,
+    teacher_name: teacher.data?.full_name || course.teacherName || 'TBD',
+    weekday: course.weekday || '',
+    starts_at: course.startsAt || null,
+    ends_at: course.endsAt || null,
+    location: course.location || '',
+    description: course.description || '',
+    tuition_cents: Math.round(Number(course.tuition || 0) * 100),
+    book_fee_cents: Math.round(Number(course.bookFee || 0) * 100),
+    capacity: Number(course.capacity || 12),
+    status: course.status || 'open',
+    updated_at: new Date().toISOString()
+  }
+
+  const query = course.id
+    ? supabase.from('courses').update(payload).eq('id', course.id)
+    : supabase.from('courses').insert(payload)
+  const { data, error } = await query.select('*').single()
+  if (error) throw error
+  return data
 }
 
 export async function updateApplicationStatus({ applicationId, status }) {
