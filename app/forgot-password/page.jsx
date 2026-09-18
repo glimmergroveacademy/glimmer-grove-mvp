@@ -15,6 +15,9 @@ export default function ForgotPasswordPage() {
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
   const [cooldown, setCooldown] = useState(0)
+  const cooldownLabel = cooldown >= 60
+    ? `${Math.ceil(cooldown / 60)} 分钟后可重发`
+    : `${cooldown} 秒后可重发`
 
   function startCooldown(seconds) {
     setCooldown(seconds)
@@ -38,7 +41,7 @@ export default function ForgotPasswordPage() {
       redirectTo: `${window.location.origin}/reset-password`
     })
     setLoading(false)
-    if (!error) startCooldown(60)
+    if (!error) startCooldown(60 * 60)
     setStatus(error ? error.message : '重置密码邮件已发送，请检查邮箱。')
   }
 
@@ -68,7 +71,7 @@ export default function ForgotPasswordPage() {
             />
           </label>
           <button className="button primary wide" type="submit" disabled={loading || cooldown > 0}>
-            {loading ? '发送中...' : cooldown > 0 ? `${cooldown} 秒后可重发` : '发送重置邮件'}
+            {loading ? '发送中...' : cooldown > 0 ? cooldownLabel : '发送重置邮件'}
           </button>
         </form>
         {status ? <p className="tiny">{status}</p> : null}
