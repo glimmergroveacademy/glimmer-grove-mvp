@@ -124,6 +124,18 @@ const applicationLabels = {
   withdrawn: ['已撤回', 'pending']
 }
 
+const transportSchools = [
+  ['England', '$360 Full Semester / $85 per Month · 4.5 Months'],
+  ['Great Oak', '$360 Full Semester / $85 per Month · 4.5 Months'],
+  ['Sommer', '$360 Full Semester / $85 per Month · 4.5 Months'],
+  ['Brushy Creek', '$360 Full Semester / $85 per Month · 4.5 Months'],
+  ['Challenger', '$550 Full Semester / $128 per Month · 4.5 Months'],
+  ['Rutledge', '$550 Full Semester / $128 per Month · 4.5 Months'],
+  ['Reagan', '$550 Full Semester / $128 per Month · 4.5 Months'],
+  ['Cactus Ranch Elementary', '$470 Full Semester / $110 per Month · 4.5 Months'],
+  ['Basis (Cedar Park Campus)', '请联系学校确认价格']
+]
+
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => document.querySelectorAll(selector)
 const usd = (amount) => '$' + amount.toFixed(2)
@@ -471,7 +483,7 @@ function courseCard(course) {
       <div class="course-footer"><div><strong>${usd(course.price)}</strong><small>${course.term}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}</small></div>
         ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
-      <div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>仅剩 ${course.seats} 个名额</small></div>
+      ${S.role === 'admin' ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
     </div>
   </article>`
 }
@@ -576,6 +588,8 @@ function transportPage() {
   if (S.role === 'admin') return adminTransportPage()
   const requests = S.transportRequests.filter((request) => request.parentId === S.user?.id)
   const studentOptions = S.students.map((student) => `<option value="${student.id}">${student.name} · ${student.school || '学校待填'}</option>`).join('')
+  const schoolOptions = transportSchools.map(([school]) => `<option value="${school}">${school}</option>`).join('')
+  const firstPrice = transportSchools[0]?.[1] || ''
   const rows = requests.map((request) => {
     const statusClass = request.status === 'approved' || request.status === 'active' ? 'paid' : 'pending'
     return [request.student, request.schoolName, request.serviceType, request.scheduleNote || '无', `<span class="status ${statusClass}">${transportStatusLabel(request.status)}</span>`]
@@ -585,7 +599,8 @@ function transportPage() {
       <form class="card auth-form" id="transport-form">
         <div class="section-title"><div><h2>提交接送申请</h2><p>请填写学校、服务类型和接送说明。</p></div></div>
         <label>孩子<select class="field-input" id="transport-student" required>${studentOptions || '<option value="">请先添加孩子</option>'}</select></label>
-        <label>学校<input class="field-input" id="transport-school" required placeholder="Cactus Ranch Elementary"></label>
+        <label>学校<select class="field-input" id="transport-school" required>${schoolOptions}</select></label>
+        <div class="demo-payment"><b>$</b><div><strong>接送价格</strong><span id="transport-price">${firstPrice}</span></div></div>
         <label>服务类型<select class="field-input" id="transport-type"><option>放学接送</option><option>Camp 接送</option><option>临时接送</option></select></label>
         <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
         <button class="button primary wide" type="submit">提交申请</button>
@@ -793,6 +808,8 @@ function bind() {
   $('#course-form')?.addEventListener('submit', handleCourseSubmit)
   $('#teacher-form')?.addEventListener('submit', handleTeacherSubmit)
   $('#transport-form')?.addEventListener('submit', handleTransportSubmit)
+  $('#transport-school')?.addEventListener('change', updateTransportPrice)
+  updateTransportPrice()
   $$('[data-invoice]').forEach((button) => button.onclick = () => {
     const invoice = S.invoices.find((item) => item.id === button.dataset.invoice)
     document.body.insertAdjacentHTML('beforeend', invoiceModal(invoice))
@@ -1016,6 +1033,8 @@ async function handleTransportSubmit(event) {
       scheduleNote: $('#transport-note')?.value.trim()
     }
     if (!payload.schoolName) throw new Error('请填写学校')
+    const price = transportPriceForSchool(payload.schoolName)
+    payload.scheduleNote = [`价格：${price}`, payload.scheduleNote].filter(Boolean).join('\n')
 
     if (isProductionConnected) {
       await saveTransportRequest(payload)
@@ -1040,6 +1059,16 @@ async function handleTransportSubmit(event) {
   } catch (error) {
     toast(error.message || '接送申请提交失败')
   }
+}
+
+function transportPriceForSchool(schoolName) {
+  return transportSchools.find(([school]) => school === schoolName)?.[1] || '请联系学校确认价格'
+}
+
+function updateTransportPrice() {
+  const priceBox = $('#transport-price')
+  const school = $('#transport-school')?.value
+  if (priceBox && school) priceBox.textContent = transportPriceForSchool(school)
 }
 
 async function handleAuthSubmit(event) {
