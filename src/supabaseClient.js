@@ -121,32 +121,6 @@ export async function updateApplicationStatus({ applicationId, status }) {
   return data
 }
 
-export async function withdrawParentApplication({ applicationId }) {
-  const supabase = await getSupabase()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('请先登录家长账号')
-
-  const now = new Date().toISOString()
-  const { data, error } = await supabase
-    .from('applications')
-    .update({
-      status: 'withdrawn',
-      updated_at: now,
-      parent_notes: '家长已撤回申请。'
-    })
-    .eq('id', applicationId)
-    .eq('parent_id', user.id)
-    .in('status', ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'])
-    .select('id, status')
-    .limit(1)
-  if (error) throw error
-  const updatedApplication = data?.[0]
-  if (!updatedApplication) {
-    throw new Error('撤回失败：请确认这个申请属于当前家长账号，并且 Supabase 已添加家长撤回申请的 RLS policy。')
-  }
-  return updatedApplication
-}
-
 export async function openPaymentForApplication({ applicationId }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()

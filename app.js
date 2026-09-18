@@ -11,8 +11,7 @@ import {
   confirmManualPaymentForApplication,
   openPaymentForApplication,
   submitParentApplication,
-  updateApplicationStatus,
-  withdrawParentApplication
+  updateApplicationStatus
 } from './src/supabaseClient.js'
 
 let courses = [
@@ -132,7 +131,6 @@ const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : con
 const courseById = (id) => courses.find((course) => course.id === id)
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
 const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
-const canParentWithdraw = (app) => ['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted'].includes(app.status)
 const parentProgress = (app) => {
   const status = app?.status
   const step3 = ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(status)
@@ -419,15 +417,11 @@ function applicationCards(apps) {
   return `<div class="application-list">${apps.map((app) => {
     const [label, labelClass] = appLabel(app.status)
     const invoice = S.invoices.find((item) => item.applicationId === app.id)
-    const withdrawButton = canParentWithdraw(app)
-      ? `<button class="button secondary" data-withdraw-application="${app.id}">撤回申请</button>`
-      : ''
     return `<article class="application-card">
       <div class="item-top"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${app.courseIds.map((id) => courseById(id)?.title).filter(Boolean).join('、')}</p></div><span class="status ${labelClass}">${label}</span></div>
       <p class="item-meta">学校状态：${canParentPay(app) ? '付款已开放' : '处理中'}</p>
       <p class="item-meta">${app.notes}</p>
       ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<p class="tiny">付款尚未开放。学校确认后会在这里显示 QuickPay/Zelle 或 Stripe 付款入口。</p>'}
-      ${withdrawButton}
     </article>`
   }).join('')}</div>`
 }
@@ -562,6 +556,7 @@ function adminActions(app) {
   if (app.status === 'submitted') controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:invite">邀请</button>`)
   if (app.status === 'open_day_invited') controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:attend">出席</button><button class="button secondary compact-action" data-app-action="${app.id}:noshow">No-show</button>`)
   if (['open_day_attended', 'no_show'].includes(app.status)) controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:accept">录取</button><button class="button secondary compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button secondary compact-action" data-app-action="${app.id}:decline">拒绝</button>`)
+  if (['submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted', 'accepted'].includes(app.status)) controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:withdraw">撤回</button>`)
   if (app.status === 'accepted') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:openpay">开放付款</button>`)
   if (app.status === 'payment_open') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:confirm">确认收款</button>`)
   return `<div class="admin-actions">${controls.join('')}</div>`
@@ -728,7 +723,6 @@ function bind() {
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
-  $$('[data-withdraw-application]').forEach((button) => button.onclick = () => withdrawApplication(button.dataset.withdrawApplication))
   $('[data-backup-json]')?.addEventListener('click', exportBackupJson)
   $('[data-backup-csv]')?.addEventListener('click', exportBackupCsv)
   $('#photos')?.addEventListener('change', (event) => {
@@ -1088,7 +1082,8 @@ async function updateApplication(payload) {
     waitlist: 'waitlisted',
     decline: 'declined',
     openpay: 'payment_open',
-    confirm: 'enrolled'
+    confirm: 'enrolled',
+    withdraw: 'withdrawn'
   }
   const nextStatus = statusByAction[action]
   if (!nextStatus) return
@@ -1136,6 +1131,11 @@ async function updateApplication(payload) {
     app.status = 'declined'
     app.notes = '本期暂不匹配，未开放付款。'
   }
+  if (action === 'withdraw') {
+    app.status = 'withdrawn'
+    app.paymentOpen = false
+    app.notes = '管理员已撤回此申请。'
+  }
   if (action === 'openpay') {
     app.status = 'payment_open'
     app.paymentOpen = true
@@ -1172,33 +1172,6 @@ async function updateApplication(payload) {
 
   render()
   toast('申请状态已更新')
-}
-
-async function withdrawApplication(applicationId) {
-  const app = S.applications.find((item) => item.id === applicationId)
-  if (!app || !canParentWithdraw(app)) {
-    toast('这个申请当前不能由家长撤回，请联系学校')
-    return
-  }
-  if (!window.confirm('确定要撤回这个申请吗？撤回后可以重新提交。')) return
-
-  if (isProductionConnected) {
-    try {
-      await withdrawParentApplication({ applicationId })
-      await refreshRemoteData()
-      render()
-      toast('申请已撤回')
-    } catch (error) {
-      toast(error.message || '撤回申请失败')
-    }
-    return
-  }
-
-  app.status = 'withdrawn'
-  app.paymentOpen = false
-  app.notes = '家长已撤回申请。'
-  render()
-  toast('申请已撤回')
 }
 
 async function init() {

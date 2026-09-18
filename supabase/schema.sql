@@ -470,24 +470,6 @@ for select using (parent_id = auth.uid() or public.is_teacher_or_admin());
 create policy "parents submit own applications" on public.applications
 for insert with check (parent_id = auth.uid() and status = 'submitted');
 
-create policy "parents withdraw own pending applications" on public.applications
-for update using (
-  parent_id = auth.uid()
-  and status in ('submitted', 'open_day_invited', 'open_day_attended', 'no_show', 'waitlisted')
-) with check (
-  parent_id = auth.uid()
-  and status = 'withdrawn'
-);
-
-create policy "parents resubmit own withdrawn applications" on public.applications
-for update using (
-  parent_id = auth.uid()
-  and status = 'withdrawn'
-) with check (
-  parent_id = auth.uid()
-  and status = 'submitted'
-);
-
 create policy "admins manage applications" on public.applications
 for update using (public.is_admin()) with check (public.is_admin());
 
