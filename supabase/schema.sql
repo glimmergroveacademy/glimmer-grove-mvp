@@ -171,6 +171,15 @@ create table public.transport_requests (
   updated_at timestamptz not null default now()
 );
 
+create table public.portal_messages (
+  id uuid primary key default gen_random_uuid(),
+  parent_id uuid not null references public.profiles(id) on delete cascade,
+  sender_id uuid not null references public.profiles(id) on delete cascade,
+  sender_role app_role not null,
+  body text not null,
+  created_at timestamptz not null default now()
+);
+
 create table public.enrollments (
   id uuid primary key default gen_random_uuid(),
   application_id uuid references public.applications(id) on delete set null,
@@ -369,6 +378,7 @@ alter table public.applications enable row level security;
 alter table public.application_course_choices enable row level security;
 alter table public.application_notes enable row level security;
 alter table public.transport_requests enable row level security;
+alter table public.portal_messages enable row level security;
 alter table public.enrollments enable row level security;
 alter table public.invoices enable row level security;
 alter table public.invoice_items enable row level security;
@@ -528,6 +538,23 @@ for insert with check (
 
 create policy "admins manage transport requests" on public.transport_requests
 for update using (public.is_admin()) with check (public.is_admin());
+
+create policy "portal messages visible to parent admin" on public.portal_messages
+for select using (parent_id = auth.uid() or public.is_admin());
+
+create policy "parents send own portal messages" on public.portal_messages
+for insert with check (
+  parent_id = auth.uid()
+  and sender_id = auth.uid()
+  and sender_role = 'parent'
+);
+
+create policy "admins send portal messages" on public.portal_messages
+for insert with check (
+  public.is_admin()
+  and sender_id = auth.uid()
+  and sender_role = 'admin'
+);
 
 create policy "enrollments visible to owner staff" on public.enrollments
 for select using (
