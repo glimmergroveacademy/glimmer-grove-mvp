@@ -14,15 +14,31 @@ export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
+  const [cooldown, setCooldown] = useState(0)
+
+  function startCooldown(seconds) {
+    setCooldown(seconds)
+    const timer = window.setInterval(() => {
+      setCooldown((current) => {
+        if (current <= 1) {
+          window.clearInterval(timer)
+          return 0
+        }
+        return current - 1
+      })
+    }, 1000)
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (cooldown > 0) return
     setLoading(true)
     setStatus('')
     const { error } = await getSupabase().auth.resetPasswordForEmail(email, {
       redirectTo: `${window.location.origin}/reset-password`
     })
     setLoading(false)
+    if (!error) startCooldown(60)
     setStatus(error ? error.message : '重置密码邮件已发送，请检查邮箱。')
   }
 
@@ -51,8 +67,8 @@ export default function ForgotPasswordPage() {
               onChange={(event) => setEmail(event.target.value)}
             />
           </label>
-          <button className="button primary wide" type="submit" disabled={loading}>
-            {loading ? '发送中...' : '发送重置邮件'}
+          <button className="button primary wide" type="submit" disabled={loading || cooldown > 0}>
+            {loading ? '发送中...' : cooldown > 0 ? `${cooldown} 秒后可重发` : '发送重置邮件'}
           </button>
         </form>
         {status ? <p className="tiny">{status}</p> : null}
