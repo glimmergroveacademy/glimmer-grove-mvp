@@ -10,7 +10,9 @@ import {
   signUpParent,
   confirmManualPaymentForApplication,
   openPaymentForApplication,
+  saveTransportRequest,
   submitParentApplication,
+  updateTransportRequestStatus,
   updateApplicationStatus
 } from './src/supabaseClient.js'
 
@@ -40,6 +42,7 @@ const S = {
   profiles: [],
   payments: [],
   enrollments: [],
+  transportRequests: [],
   students: [
     { id: 'stu-allison', name: 'Allison Wang', grade: 'Grade 1', school: 'Cactus Ranch', birthdate: '2020-05-16' }
   ],
@@ -101,9 +104,9 @@ const S = {
 
 const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
-  parent: [['home', '⌂', '首页'], ['courses', '册', '申请'], ['messages', '◌', '消息'], ['gallery', '▧', '照片'], ['billing', '＄', '账单']],
+  parent: [['home', '⌂', '首页'], ['courses', '册', '申请'], ['transport', '车', '接送'], ['messages', '◌', '消息'], ['gallery', '▧', '照片'], ['billing', '＄', '账单']],
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息'], ['gallery', '▧', '照片']],
-  admin: [['admin', '▦', '总览'], ['applications', '审', '申请'], ['courses', '册', '课程'], ['teachers', '师', '老师'], ['enrollments', '人', '报名'], ['billing', '＄', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
+  admin: [['admin', '▦', '总览'], ['applications', '审', '申请'], ['transport', '车', '接送'], ['courses', '册', '课程'], ['teachers', '师', '老师'], ['enrollments', '人', '报名'], ['billing', '＄', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
 
 const applicationLabels = {
@@ -252,6 +255,7 @@ function page() {
     roster: rosterPage,
     admin: adminPage,
     applications: applicationsPage,
+    transport: transportPage,
     enrollments: enrollmentsPage,
     backup: backupPage
   }[S.page] || home)()
@@ -361,6 +365,24 @@ function mapRemotePayment(payment) {
   }
 }
 
+function mapRemoteTransportRequest(request) {
+  const student = request.students || {}
+  const parent = request.parent || {}
+  return {
+    id: request.id,
+    parentId: request.parent_id,
+    parent: parent.full_name || activeParentName(),
+    studentId: request.student_id,
+    student: student.full_name || 'Student',
+    schoolName: request.school_name || '',
+    serviceType: request.service_type || '',
+    scheduleNote: request.schedule_note || '',
+    status: request.status || 'pending',
+    adminNotes: request.admin_notes || '',
+    createdAt: new Date(request.created_at).toLocaleDateString()
+  }
+}
+
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
   const data = await loadPortalData()
@@ -379,6 +401,7 @@ async function refreshRemoteData() {
   S.invoices = data.invoices.map(mapRemoteInvoice)
   S.payments = (data.payments || []).map(mapRemotePayment)
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
+  S.transportRequests = (data.transportRequests || []).map(mapRemoteTransportRequest)
 }
 
 function home() {
@@ -446,7 +469,7 @@ function courseCard(course) {
     <div class="course-body"><small>${course.en}</small><h2>${S.role === 'admin' ? course.title : courseDisplayTitle(course)}</h2><p>${course.desc}</p>
       <ul><li>▣ ${course.time}</li><li>♙ ${course.teacher}</li></ul>
       <div class="course-footer"><div><strong>${usd(course.price)}</strong><small>${course.term}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}</small></div>
-        ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : `<button class="button primary" data-apply="${course.id}">申请试听</button>`}
+        ${S.role === 'admin' ? `<button class="button secondary" data-course-edit="${course.id}">编辑课程</button>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
       <div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>仅剩 ${course.seats} 个名额</small></div>
     </div>
@@ -547,6 +570,46 @@ function adminPage() {
 function applicationsPage() {
   return `${head('APPLICATIONS', 'Open Day 申请管理', '管理员在这里邀请 Open Day、标记出席、录取/候补/拒绝，并只给录取家庭开放付款。')}
     <section class="card table-card"><div class="section-title"><div><h2>申请队列</h2><p>${S.applications.length} 个家庭申请</p></div><button class="button secondary" data-toast="生产版会导出 CSV">⇩ 导出</button></div>${applicationAdminTable()}</section>`
+}
+
+function transportPage() {
+  if (S.role === 'admin') return adminTransportPage()
+  const requests = S.transportRequests.filter((request) => request.parentId === S.user?.id)
+  const studentOptions = S.students.map((student) => `<option value="${student.id}">${student.name} · ${student.school || '学校待填'}</option>`).join('')
+  const rows = requests.map((request) => {
+    const statusClass = request.status === 'approved' || request.status === 'active' ? 'paid' : 'pending'
+    return [request.student, request.schoolName, request.serviceType, request.scheduleNote || '无', `<span class="status ${statusClass}">${transportStatusLabel(request.status)}</span>`]
+  })
+  return `${head('TRANSPORT', '接送服务申请', '接送服务单独申请，学校确认后会联系你。')}
+    <section class="two-col">
+      <form class="card auth-form" id="transport-form">
+        <div class="section-title"><div><h2>提交接送申请</h2><p>请填写学校、服务类型和接送说明。</p></div></div>
+        <label>孩子<select class="field-input" id="transport-student" required>${studentOptions || '<option value="">请先添加孩子</option>'}</select></label>
+        <label>学校<input class="field-input" id="transport-school" required placeholder="Cactus Ranch Elementary"></label>
+        <label>服务类型<select class="field-input" id="transport-type"><option>放学接送</option><option>Camp 接送</option><option>临时接送</option></select></label>
+        <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
+        <button class="button primary wide" type="submit">提交申请</button>
+      </form>
+      <section class="card table-card"><div class="section-title"><div><h2>我的接送申请</h2><p>${requests.length} 条记录</p></div></div>${rows.length ? table(rows, ['孩子', '学校', '类型', '说明', '状态']) : '<p class="muted">暂无接送申请。</p>'}</section>
+    </section>`
+}
+
+function adminTransportPage() {
+  const rows = S.transportRequests.map((request) => {
+    const statusClass = request.status === 'approved' || request.status === 'active' ? 'paid' : 'pending'
+    const actions = request.status === 'pending'
+      ? `<div class="admin-actions"><button class="button secondary compact-action" data-transport-action="${request.id}:approved">批准</button><button class="button secondary compact-action" data-transport-action="${request.id}:declined">拒绝</button></div>`
+      : request.status === 'approved'
+        ? `<div class="admin-actions"><button class="button primary compact-action" data-transport-action="${request.id}:active">标记进行中</button></div>`
+        : ''
+    return [request.parent, request.student, request.schoolName, request.serviceType, request.scheduleNote || '无', `<span class="status ${statusClass}">${transportStatusLabel(request.status)}</span>`, actions]
+  })
+  return `${head('TRANSPORT', '接送申请管理', '查看家长提交的接送服务申请，并由管理员审批。')}
+    <section class="card table-card"><div class="section-title"><div><h2>接送申请</h2><p>${S.transportRequests.length} 条请求</p></div></div>${rows.length ? table(rows, ['家长', '孩子', '学校', '类型', '说明', '状态', '操作']) : '<p class="muted">暂无接送申请。</p>'}</section>`
+}
+
+function transportStatusLabel(status) {
+  return ({ pending: '待审批', approved: '已批准', declined: '已拒绝', active: '进行中', completed: '已完成' })[status] || status
 }
 
 function applicationAdminTable() {
@@ -729,6 +792,7 @@ function bind() {
   })
   $('#course-form')?.addEventListener('submit', handleCourseSubmit)
   $('#teacher-form')?.addEventListener('submit', handleTeacherSubmit)
+  $('#transport-form')?.addEventListener('submit', handleTransportSubmit)
   $$('[data-invoice]').forEach((button) => button.onclick = () => {
     const invoice = S.invoices.find((item) => item.id === button.dataset.invoice)
     document.body.insertAdjacentHTML('beforeend', invoiceModal(invoice))
@@ -740,6 +804,7 @@ function bind() {
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
+  $$('[data-transport-action]').forEach((button) => button.onclick = () => updateTransportRequest(button.dataset.transportAction))
   $('[data-backup-json]')?.addEventListener('click', exportBackupJson)
   $('[data-backup-csv]')?.addEventListener('click', exportBackupCsv)
   $('#photos')?.addEventListener('change', (event) => {
@@ -814,6 +879,17 @@ function backupDatasets() {
       reference: payment.reference,
       note: payment.note,
       received_at: payment.receivedAt
+    })),
+    transport_requests: S.transportRequests.map((request) => ({
+      id: request.id,
+      parent: request.parent,
+      student: request.student,
+      school_name: request.schoolName,
+      service_type: request.serviceType,
+      schedule_note: request.scheduleNote,
+      status: request.status,
+      admin_notes: request.adminNotes,
+      created_at: request.createdAt
     }))
   }
 }
@@ -852,7 +928,8 @@ function exportBackupJson() {
       applications: S.applications.length,
       enrollments: S.enrollments.length,
       invoices: S.invoices.length,
-      payments: S.payments.length
+      payments: S.payments.length,
+      transport_requests: S.transportRequests.length
     },
     data: {
       courses: datasets.courses,
@@ -862,7 +939,8 @@ function exportBackupJson() {
       applications: datasets.applications,
       enrollments: datasets.enrollments,
       invoices: datasets.invoices,
-      payments: datasets.payments
+      payments: datasets.payments,
+      transport_requests: datasets.transport_requests
     }
   }
   downloadTextFile(`glimmer-grove-backup-${exportedAt.slice(0, 10)}.json`, JSON.stringify(payload, null, 2), 'application/json')
@@ -922,6 +1000,45 @@ async function handleTeacherSubmit(event) {
     toast('老师已保存')
   } catch (error) {
     toast(error.message || '老师保存失败')
+  }
+}
+
+async function handleTransportSubmit(event) {
+  event.preventDefault()
+  const studentId = $('#transport-student')?.value
+  const student = S.students.find((item) => item.id === studentId)
+  try {
+    if (!student) throw new Error('请先选择孩子')
+    const payload = {
+      studentId,
+      schoolName: $('#transport-school')?.value.trim(),
+      serviceType: $('#transport-type')?.value,
+      scheduleNote: $('#transport-note')?.value.trim()
+    }
+    if (!payload.schoolName) throw new Error('请填写学校')
+
+    if (isProductionConnected) {
+      await saveTransportRequest(payload)
+      await refreshRemoteData()
+    } else {
+      S.transportRequests.unshift({
+        id: `tr-${Math.floor(Math.random() * 9000 + 1000)}`,
+        parentId: S.user?.id,
+        parent: activeParentName(),
+        studentId,
+        student: student.name,
+        schoolName: payload.schoolName,
+        serviceType: payload.serviceType,
+        scheduleNote: payload.scheduleNote,
+        status: 'pending',
+        adminNotes: '',
+        createdAt: '刚刚'
+      })
+    }
+    render()
+    toast('接送申请已提交')
+  } catch (error) {
+    toast(error.message || '接送申请提交失败')
   }
 }
 
@@ -1200,6 +1317,28 @@ async function updateApplication(payload) {
 
   render()
   toast('申请状态已更新')
+}
+
+async function updateTransportRequest(payload) {
+  const [id, status] = payload.split(':')
+  const request = S.transportRequests.find((item) => item.id === id)
+  if (!request) return
+
+  if (isProductionConnected) {
+    try {
+      await updateTransportRequestStatus({ requestId: id, status })
+      await refreshRemoteData()
+      render()
+      toast('接送申请状态已更新')
+    } catch (error) {
+      toast(error.message || '接送申请更新失败')
+    }
+    return
+  }
+
+  request.status = status
+  render()
+  toast('接送申请状态已更新')
 }
 
 async function init() {

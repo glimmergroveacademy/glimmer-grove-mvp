@@ -16,7 +16,7 @@ export async function loadPortalData() {
   const supabase = await getSupabase()
   if (!supabase) return null
 
-  const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }] = await Promise.all([
+  const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }] = await Promise.all([
     supabase.from('courses').select('*, terms(name, season, year)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
@@ -28,10 +28,45 @@ export async function loadPortalData() {
       .order('created_at', { ascending: false }),
     supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false }),
     supabase.from('payments').select('*, invoices(id, application_id, parent_id, students(full_name))').order('received_at', { ascending: false }),
-    supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false })
+    supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false }),
+    supabase.from('transport_requests').select('*, parent:profiles!transport_requests_parent_id_fkey(id, full_name, phone), students(*)').order('created_at', { ascending: false })
   ])
 
-  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [] }
+  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [] }
+}
+
+export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '' }) {
+  const supabase = await getSupabase()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录家长账号')
+  const { data, error } = await supabase
+    .from('transport_requests')
+    .insert({
+      parent_id: user.id,
+      student_id: studentId,
+      school_name: schoolName,
+      service_type: serviceType,
+      schedule_note: scheduleNote
+    })
+    .select('id, status')
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function updateTransportRequestStatus({ requestId, status }) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase
+    .from('transport_requests')
+    .update({
+      status,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', requestId)
+    .select('id, status')
+    .single()
+  if (error) throw error
+  return data
 }
 
 export async function saveTeacher({ fullName, email, active = true }) {

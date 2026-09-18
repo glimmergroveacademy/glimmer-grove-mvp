@@ -158,6 +158,19 @@ create table public.application_notes (
   created_at timestamptz not null default now()
 );
 
+create table public.transport_requests (
+  id uuid primary key default gen_random_uuid(),
+  parent_id uuid not null references public.profiles(id) on delete cascade,
+  student_id uuid not null references public.students(id) on delete cascade,
+  school_name text not null,
+  service_type text not null,
+  schedule_note text not null default '',
+  status text not null default 'pending',
+  admin_notes text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table public.enrollments (
   id uuid primary key default gen_random_uuid(),
   application_id uuid references public.applications(id) on delete set null,
@@ -355,6 +368,7 @@ alter table public.open_day_slots enable row level security;
 alter table public.applications enable row level security;
 alter table public.application_course_choices enable row level security;
 alter table public.application_notes enable row level security;
+alter table public.transport_requests enable row level security;
 alter table public.enrollments enable row level security;
 alter table public.invoices enable row level security;
 alter table public.invoice_items enable row level security;
@@ -498,6 +512,22 @@ for select using (public.is_teacher_or_admin());
 
 create policy "staff create application notes" on public.application_notes
 for insert with check (public.is_teacher_or_admin());
+
+create policy "transport requests visible to owner admin" on public.transport_requests
+for select using (parent_id = auth.uid() or public.is_admin());
+
+create policy "parents create own transport requests" on public.transport_requests
+for insert with check (
+  parent_id = auth.uid()
+  and exists (
+    select 1 from public.students s
+    where s.id = transport_requests.student_id
+      and s.parent_id = auth.uid()
+  )
+);
+
+create policy "admins manage transport requests" on public.transport_requests
+for update using (public.is_admin()) with check (public.is_admin());
 
 create policy "enrollments visible to owner staff" on public.enrollments
 for select using (
