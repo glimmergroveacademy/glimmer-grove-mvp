@@ -214,10 +214,37 @@ export async function getAuthState() {
   return { user: data.session?.user || null, session: data.session || null }
 }
 
+export async function ensureCurrentUserProfile(user) {
+  const supabase = await getSupabase()
+  if (!user) return null
+
+  const { data: profile, error } = await supabase
+    .from('profiles')
+    .select('id, role, full_name, phone')
+    .eq('id', user.id)
+    .maybeSingle()
+  if (error) throw error
+  if (profile) return profile
+
+  await ensureParentProfile({
+    user,
+    fullName: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Parent',
+    phone: user.user_metadata?.phone || ''
+  })
+
+  return {
+    id: user.id,
+    role: 'parent',
+    full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Parent',
+    phone: user.user_metadata?.phone || ''
+  }
+}
+
 export async function signInParent(email, password) {
   const supabase = await getSupabase()
   const { data, error } = await supabase.auth.signInWithPassword({ email, password })
   if (error) throw error
+  if (data.user) await ensureCurrentUserProfile(data.user)
   return data
 }
 

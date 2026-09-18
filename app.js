@@ -1,5 +1,6 @@
 import { config, isProductionConnected } from './src/config.js'
 import {
+  ensureCurrentUserProfile,
   getAuthState,
   loadPortalData,
   signInParent,
@@ -566,6 +567,7 @@ async function handleAuthSubmit(event) {
       toast('注册成功，请先检查邮箱完成确认后再登录')
       return
     }
+    await ensureCurrentUserProfile(S.user)
     await refreshRemoteData()
     S.loading = false
     S.role = 'parent'
@@ -813,7 +815,10 @@ async function init() {
   try {
     const { user } = await getAuthState()
     S.user = user
-    if (user) await refreshRemoteData()
+    if (user) {
+      await ensureCurrentUserProfile(user)
+      await refreshRemoteData()
+    }
   } catch (error) {
     toast(error.message || 'Supabase 连接失败')
   } finally {
