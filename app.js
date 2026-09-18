@@ -887,6 +887,18 @@ function teacherModal() {
     </form></div></div>`
 }
 
+function paymentPlanModal(applicationId) {
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">PAYMENT</span><h2>开放付款</h2></div><button class="icon-button" data-close>×</button></div>
+    <div class="modal-content">
+      <p class="muted">请选择这个家庭的付款方式。课程价格按学期价计算；按月付款时会按 4.5 个月拆分。</p>
+      <div class="student-picker">
+        <button class="student-option" data-payment-plan="${applicationId}:semester"><div class="mini-avatar">$</div><div><strong>Full Semester</strong><span>生成整学期账单，包含课程学期学费、接送学期费和一次性费用。</span></div></button>
+        <button class="student-option" data-payment-plan="${applicationId}:monthly"><div class="mini-avatar">$</div><div><strong>Monthly</strong><span>生成本月账单，课程学费按学期价 / 4.5，接送按月费。</span></div></button>
+      </div>
+    </div>
+    <div class="modal-actions"><button class="button secondary" data-close>取消</button></div></div></div>`
+}
+
 function invoiceModal(invoice) {
   const app = invoice.applicationId ? S.applications.find((item) => item.id === invoice.applicationId) : null
   const locked = app && !canParentPay(app)
@@ -977,6 +989,10 @@ function bind() {
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
+  $$('[data-payment-plan]').forEach((button) => button.onclick = () => {
+    $('#modal')?.remove()
+    updateApplication(`openpay:${button.dataset.paymentPlan}`)
+  })
   $$('[data-transport-action]').forEach((button) => button.onclick = () => updateTransportRequest(button.dataset.transportAction))
   $('[data-backup-json]')?.addEventListener('click', exportBackupJson)
   $('[data-backup-csv]')?.addEventListener('click', exportBackupCsv)
@@ -1420,7 +1436,13 @@ function modalBind(course) {
 }
 
 async function updateApplication(payload) {
-  const [id, action] = payload.split(':')
+  const parts = payload.split(':')
+  let [id, action, paymentPlan] = parts
+  if (parts[0] === 'openpay' && parts.length === 3) {
+    action = 'openpay'
+    id = parts[1]
+    paymentPlan = parts[2]
+  }
   const app = S.applications.find((item) => item.id === id)
   if (!app) return
   const statusByAction = {
@@ -1437,10 +1459,16 @@ async function updateApplication(payload) {
   const nextStatus = statusByAction[action]
   if (!nextStatus) return
 
+  if (action === 'openpay' && !paymentPlan) {
+    document.body.insertAdjacentHTML('beforeend', paymentPlanModal(id))
+    modalBind()
+    return
+  }
+
   if (isProductionConnected) {
     try {
       if (action === 'openpay') {
-        await openPaymentForApplication({ applicationId: id })
+        await openPaymentForApplication({ applicationId: id, paymentPlan })
       } else if (action === 'confirm') {
         await confirmManualPaymentForApplication({ applicationId: id, provider: config.paymentMode === 'stripe' ? 'stripe' : 'quickpay' })
       } else {
@@ -1488,16 +1516,19 @@ async function updateApplication(payload) {
   if (action === 'openpay') {
     app.status = 'payment_open'
     app.paymentOpen = true
+    const plan = paymentPlan === 'monthly' ? 'monthly' : 'semester'
     const total = app.courseIds.reduce((sum, courseId) => {
       const course = courseById(courseId)
-      return sum + (course?.price || 0) + (course?.bookFee || 0)
-    }, 50)
+      const tuition = plan === 'monthly' ? (course?.price || 0) / 4.5 : (course?.price || 0)
+      const bookFee = plan === 'semester' ? (course?.bookFee || 0) : 0
+      return sum + tuition + bookFee
+    }, plan === 'semester' ? 50 : 0)
     S.invoices.unshift({
       id: `INV-2026-${Math.floor(Math.random() * 9000 + 1000)}`,
       applicationId: app.id,
       parent: app.parent,
       student: app.student,
-      item: '录取后首期账单（课程 + 书本 + 注册费）',
+      item: plan === 'monthly' ? 'Monthly invoice（课程 + 接送）' : 'Full semester invoice（课程 + 接送 + 一次性费用）',
       method: payLabel(),
       total,
       paid: 0,

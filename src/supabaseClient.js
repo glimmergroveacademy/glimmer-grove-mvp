@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 
 let client
 const REGISTRATION_FEE_CENTS = 5000
+const SEMESTER_MONTHS = 4.5
 
 export async function getSupabase() {
   if (!isProductionConnected) return null
@@ -184,14 +185,18 @@ export async function updateApplicationStatus({ applicationId, status }) {
   return data
 }
 
-export async function openPaymentForApplication({ applicationId }) {
+export async function openPaymentForApplication({ applicationId, paymentPlan = 'semester' }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()
+  const plan = paymentPlan === 'monthly' ? 'monthly' : 'semester'
+  const periodKey = plan === 'monthly' ? `${new Date().toISOString().slice(0, 7)}:month-1` : 'full-semester'
 
   const { data: existingInvoice, error: existingInvoiceError } = await supabase
     .from('invoices')
     .select('id, invoice_items(id)')
     .eq('application_id', applicationId)
+    .eq('invoice_type', plan)
+    .eq('period_key', periodKey)
     .maybeSingle()
   if (existingInvoiceError) throw existingInvoiceError
 
@@ -210,14 +215,26 @@ export async function openPaymentForApplication({ applicationId }) {
     const course = choice.courses || {}
     const rows = []
     if (course.tuition_cents) {
-      rows.push({ description: `${course.title || 'Course'} tuition`, amount_cents: course.tuition_cents })
+      const amount = plan === 'monthly' ? Math.round(course.tuition_cents / SEMESTER_MONTHS) : course.tuition_cents
+      rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' ? 'monthly tuition' : 'semester tuition'}`, amount_cents: amount })
     }
-    if (choice.include_book_fee && course.book_fee_cents) {
+    if (plan === 'semester' && choice.include_book_fee && course.book_fee_cents) {
       rows.push({ description: `${course.title || 'Course'} book fee`, amount_cents: course.book_fee_cents })
     }
     return rows
   })
-  items.push({ description: 'Registration fee', amount_cents: REGISTRATION_FEE_CENTS })
+  if (plan === 'semester') {
+    items.push({ description: 'Registration fee', amount_cents: REGISTRATION_FEE_CENTS })
+  }
+
+  const { data: transportRequests, error: transportError } = await supabase
+    .from('transport_requests')
+    .select('school_name, schedule_note, status')
+    .eq('student_id', application.student_id)
+    .in('status', ['approved', 'active'])
+  if (transportError) throw transportError
+  const transportItem = transportInvoiceItem(transportRequests?.[0], plan)
+  if (transportItem) items.push(transportItem)
 
   const totalCents = items.reduce((sum, item) => sum + item.amount_cents, 0)
   if (totalCents <= 0) throw new Error('无法创建账单：课程金额为空')
@@ -239,10 +256,10 @@ export async function openPaymentForApplication({ applicationId }) {
       application_id: application.id,
       term_id: application.term_id,
       invoice_category: 'course',
-      item_key: `application:${application.id}:initial`,
-      invoice_type: 'one_time',
-      period_key: application.id,
-      label: '录取后首期账单（课程 + 书本 + 注册费）',
+      item_key: `application:${application.id}:${plan}`,
+      invoice_type: plan,
+      period_key: periodKey,
+      label: plan === 'monthly' ? 'Monthly invoice（课程 + 接送）' : 'Full semester invoice（课程 + 接送 + 一次性费用）',
       base_amount_cents: totalCents,
       total_cents: totalCents,
       status: 'unpaid',
@@ -333,6 +350,21 @@ async function insertInvoiceItems(supabase, invoiceId, items) {
     }))
   )
   if (error) throw error
+}
+
+function transportInvoiceItem(request, plan) {
+  if (!request?.schedule_note) return null
+  const note = request.schedule_note
+  const semesterMatch = note.match(/\$(\d+(?:\.\d+)?)\s*Full Semester/i)
+  const monthlyMatch = note.match(/\$(\d+(?:\.\d+)?)\s*per Month/i)
+  const amount = plan === 'monthly'
+    ? Number(monthlyMatch?.[1] || 0)
+    : Number(semesterMatch?.[1] || 0)
+  if (!amount) return null
+  return {
+    description: `${request.school_name || 'Transport'} ${plan === 'monthly' ? 'monthly transport' : 'semester transport'}`,
+    amount_cents: Math.round(amount * 100)
+  }
 }
 
 export async function getAuthState() {
