@@ -131,6 +131,70 @@ export async function openPaymentForApplication({ applicationId }) {
   return invoice
 }
 
+export async function confirmManualPaymentForApplication({ applicationId, provider = 'quickpay' }) {
+  const supabase = await getSupabase()
+  const now = new Date().toISOString()
+
+  const { data: invoice, error: invoiceError } = await supabase
+    .from('invoices')
+    .select('id, total_cents, paid_cents, status')
+    .eq('application_id', applicationId)
+    .single()
+  if (invoiceError) throw invoiceError
+  if (invoice.status === 'paid') {
+    await updateApplicationStatus({ applicationId, status: 'enrolled' })
+    return invoice
+  }
+
+  const amountDue = Math.max(0, (invoice.total_cents || 0) - (invoice.paid_cents || 0))
+  if (amountDue <= 0) throw new Error('账单没有待确认金额')
+
+  const { error: paymentError } = await supabase.from('payments').insert({
+    invoice_id: invoice.id,
+    provider,
+    amount_cents: amountDue,
+    note: 'Admin manual confirmation',
+    reference: `manual-${invoice.id}-${Date.now()}`,
+    received_at: now
+  })
+  if (paymentError) throw paymentError
+
+  const { error: invoiceUpdateError } = await supabase
+    .from('invoices')
+    .update({
+      paid_cents: invoice.total_cents,
+      status: 'paid',
+      updated_at: now
+    })
+    .eq('id', invoice.id)
+  if (invoiceUpdateError) throw invoiceUpdateError
+
+  const { data: application, error: applicationError } = await supabase
+    .from('applications')
+    .select('id, student_id, term_id, application_course_choices(course_id, include_book_fee)')
+    .eq('id', applicationId)
+    .single()
+  if (applicationError) throw applicationError
+
+  const enrollmentRows = (application.application_course_choices || []).map((choice) => ({
+    application_id: application.id,
+    student_id: application.student_id,
+    course_id: choice.course_id,
+    term_id: application.term_id,
+    include_book_fee: Boolean(choice.include_book_fee),
+    status: 'active'
+  }))
+  if (enrollmentRows.length) {
+    const { error: enrollmentError } = await supabase
+      .from('enrollments')
+      .upsert(enrollmentRows, { onConflict: 'student_id,course_id,term_id', ignoreDuplicates: true })
+    if (enrollmentError) throw enrollmentError
+  }
+
+  await updateApplicationStatus({ applicationId, status: 'enrolled' })
+  return invoice
+}
+
 async function insertInvoiceItems(supabase, invoiceId, items) {
   const { error } = await supabase.from('invoice_items').insert(
     items.map((item) => ({
@@ -210,16 +274,33 @@ export async function submitParentApplication({ user, student, course, note, bus
   if (termError) throw termError
   if (!term) throw new Error('No active term found. Run supabase/seed.sql in Supabase SQL Editor first.')
 
-  const { data: existingStudent, error: existingStudentError } = await supabase
+  let existingStudentQuery = supabase
     .from('students')
     .select('id')
     .eq('parent_id', user.id)
-    .eq('full_name', student.fullName)
-    .maybeSingle()
+  existingStudentQuery = student.id
+    ? existingStudentQuery.eq('id', student.id)
+    : existingStudentQuery.eq('full_name', student.fullName)
+
+  const { data: existingStudent, error: existingStudentError } = await existingStudentQuery.maybeSingle()
   if (existingStudentError) throw existingStudentError
 
   let studentId = existingStudent?.id
-  if (!studentId) {
+  if (studentId) {
+    const { error: updateStudentError } = await supabase
+      .from('students')
+      .update({
+        full_name: student.fullName,
+        grade: student.grade,
+        birthdate: student.birthdate || null,
+        elementary_school: student.school || '',
+        allergies: student.allergies || '',
+        bus_service: Boolean(busService)
+      })
+      .eq('id', studentId)
+      .eq('parent_id', user.id)
+    if (updateStudentError) throw updateStudentError
+  } else {
     const { data: newStudent, error: studentError } = await supabase
       .from('students')
       .insert({
@@ -238,28 +319,52 @@ export async function submitParentApplication({ user, student, course, note, bus
     studentId = newStudent.id
   }
 
-  const courseTitle = course.title || course.id
-  const { data: application, error: applicationError } = await supabase
+  const { data: existingApplication, error: existingApplicationError } = await supabase
     .from('applications')
-    .insert({
-      parent_id: user.id,
-      student_id: studentId,
-      term_id: term.id,
-      requested_bus_service: Boolean(busService),
-      parent_notes: [note, `Requested course: ${courseTitle}`].filter(Boolean).join('\n')
-    })
-    .select('id, status, created_at')
-    .single()
-  if (applicationError) throw applicationError
+    .select('id, status')
+    .eq('student_id', studentId)
+    .eq('term_id', term.id)
+    .maybeSingle()
+  if (existingApplicationError) throw existingApplicationError
+  if (existingApplication && existingApplication.status !== 'submitted') {
+    throw new Error('这个孩子本学期的申请已进入审核流程，请联系学校调整课程')
+  }
+
+  const courseTitle = course.title || course.id
+  let application = existingApplication
+  if (!application) {
+    const { data: newApplication, error: applicationError } = await supabase
+      .from('applications')
+      .insert({
+        parent_id: user.id,
+        student_id: studentId,
+        term_id: term.id,
+        requested_bus_service: Boolean(busService),
+        parent_notes: [note, `Requested course: ${courseTitle}`].filter(Boolean).join('\n')
+      })
+      .select('id, status, created_at')
+      .single()
+    if (applicationError) throw applicationError
+    application = newApplication
+  }
 
   if (course.id && /^[0-9a-f-]{36}$/i.test(course.id)) {
-    const { error: choiceError } = await supabase.from('application_course_choices').insert({
-      application_id: application.id,
-      course_id: course.id,
-      include_book_fee: Boolean(includeBookFee),
-      priority: 1
-    })
-    if (choiceError) throw choiceError
+    const { data: existingChoice, error: existingChoiceError } = await supabase
+      .from('application_course_choices')
+      .select('id')
+      .eq('application_id', application.id)
+      .eq('course_id', course.id)
+      .maybeSingle()
+    if (existingChoiceError) throw existingChoiceError
+    if (!existingChoice) {
+      const { error: choiceError } = await supabase.from('application_course_choices').insert({
+        application_id: application.id,
+        course_id: course.id,
+        include_book_fee: Boolean(includeBookFee),
+        priority: 1
+      })
+      if (choiceError) throw choiceError
+    }
   }
 
   return { application, studentId, term }

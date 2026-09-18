@@ -5,6 +5,7 @@ import {
   signInParent,
   signOutParent,
   signUpParent,
+  confirmManualPaymentForApplication,
   openPaymentForApplication,
   submitParentApplication,
   updateApplicationStatus
@@ -463,13 +464,18 @@ function enrollmentsPage() {
 }
 
 function applicationModal(course) {
+  const selectedStudent = S.students[0]
+  const studentPicker = S.students.length
+    ? `<label class="field-label">选择孩子</label><div class="student-picker">${S.students.map((student, index) => `<button class="student-option ${index === 0 ? 'selected' : ''}" data-student-pick="${student.id}"><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${student.grade || '年级待填'} · ${student.school || '学校待填'}</span></div></button>`).join('')}<button class="add-child" data-student-new>＋ 添加另一个孩子</button></div>`
+    : '<p class="tiny">请先填写孩子信息。以后同一个家长账号可以继续添加其他孩子。</p>'
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">APPLICATION</span><h2>提交申请</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="steps"><span class="active">1 学生</span><i></i><span>2 意向</span><i></i><span>3 提交</span></div>
     <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${course.title}</strong><span>${course.time}</span></div></div>
-      <label class="field-label">学生姓名</label><input class="field-input" id="student-name" required placeholder="Student full name" value="${S.students[0]?.name || ''}">
-      <label class="field-label">年级</label><input class="field-input" id="student-grade" required placeholder="Grade 1" value="${S.students[0]?.grade || ''}">
-      <label class="field-label">生日</label><input class="field-input" id="student-birthdate" type="date" value="${S.students[0]?.birthdate || ''}">
-      <label class="field-label">学校</label><input class="field-input" id="student-school" placeholder="Elementary school" value="${S.students[0]?.school || ''}">
+      ${studentPicker}
+      <label class="field-label">学生姓名</label><input class="field-input" id="student-name" required placeholder="Student full name" value="${selectedStudent?.name || ''}">
+      <label class="field-label">年级</label><input class="field-input" id="student-grade" required placeholder="Grade 1" value="${selectedStudent?.grade || ''}">
+      <label class="field-label">生日</label><input class="field-input" id="student-birthdate" type="date" value="${selectedStudent?.birthdate || ''}">
+      <label class="field-label">学校</label><input class="field-input" id="student-school" placeholder="Elementary school" value="${selectedStudent?.school || ''}">
       <label class="field-label">过敏 / 注意事项</label><input class="field-input" id="student-allergies" placeholder="None">
     </div>
     <div class="modal-actions"><button class="button secondary" data-close>取消</button><button class="button primary wide" id="next">继续</button></div></div></div>`
@@ -606,12 +612,33 @@ function modalBind(course) {
   if (!course) return
 
   let step = 1
-  const draft = { student: {}, note: '', busService: false, includeBookFee: true }
+  const draft = { student: {}, selectedStudentId: S.students[0]?.id || '', note: '', busService: false, includeBookFee: true }
+  $$('[data-student-pick]').forEach((button) => {
+    button.onclick = () => {
+      const student = S.students.find((item) => item.id === button.dataset.studentPick)
+      if (!student) return
+      draft.selectedStudentId = student.id
+      $('#student-name').value = student.name || ''
+      $('#student-grade').value = student.grade || ''
+      $('#student-birthdate').value = student.birthdate || ''
+      $('#student-school').value = student.school || ''
+      $$('[data-student-pick]').forEach((item) => item.classList.toggle('selected', item === button))
+    }
+  })
+  $('[data-student-new]')?.addEventListener('click', () => {
+    draft.selectedStudentId = ''
+    $('#student-name').value = ''
+    $('#student-grade').value = ''
+    $('#student-birthdate').value = ''
+    $('#student-school').value = ''
+    $$('[data-student-pick]').forEach((item) => item.classList.remove('selected'))
+  })
   $('#next').onclick = async () => {
     step += 1
     $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
     if (step === 2) {
       draft.student = {
+        id: draft.selectedStudentId,
         fullName: $('#student-name')?.value.trim(),
         grade: $('#student-grade')?.value.trim(),
         birthdate: normalizeBirthdate($('#student-birthdate')?.value || ''),
@@ -699,6 +726,8 @@ async function updateApplication(payload) {
     try {
       if (action === 'openpay') {
         await openPaymentForApplication({ applicationId: id })
+      } else if (action === 'confirm') {
+        await confirmManualPaymentForApplication({ applicationId: id, provider: config.paymentMode === 'stripe' ? 'stripe' : 'quickpay' })
       } else {
         await updateApplicationStatus({ applicationId: id, status: nextStatus })
       }
