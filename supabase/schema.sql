@@ -4,7 +4,7 @@
 -- Design notes:
 -- - Auth is Supabase Auth. public.profiles stores role/profile metadata only.
 -- - Parents submit applications first. Applications do not create invoices.
--- - Admins run Open Day decisions, then open payment for accepted applications.
+-- - Admins review applications, then open payment for accepted applications.
 -- - Only payment_open / invoiced / paid / enrolled applications may expose payment.
 -- - Billing borrows Morning Star's mature invoice/payment/reminder shape.
 
@@ -13,9 +13,7 @@ create extension if not exists pgcrypto;
 create type app_role as enum ('parent', 'teacher', 'admin');
 create type application_status as enum (
   'submitted',
-  'open_day_invited',
-  'open_day_attended',
-  'no_show',
+  'under_review',
   'accepted',
   'waitlisted',
   'declined',
@@ -104,17 +102,6 @@ create table public.courses (
   updated_at timestamptz not null default now()
 );
 
-create table public.open_day_slots (
-  id uuid primary key default gen_random_uuid(),
-  term_id uuid not null references public.terms(id) on delete cascade,
-  title text not null,
-  starts_at timestamptz not null,
-  ends_at timestamptz not null,
-  capacity integer not null default 12,
-  location text not null default '',
-  created_at timestamptz not null default now()
-);
-
 create table public.applications (
   id uuid primary key default gen_random_uuid(),
   parent_id uuid not null references public.profiles(id) on delete cascade,
@@ -124,13 +111,10 @@ create table public.applications (
   requested_bus_service boolean not null default false,
   student_fee_type text not null default '',
   parent_notes text not null default '',
-  open_day_slot_id uuid references public.open_day_slots(id) on delete set null,
-  open_day_notes text not null default '',
   admin_notes text not null default '',
   decision_reason text not null default '',
   submitted_at timestamptz not null default now(),
-  invited_at timestamptz,
-  attended_at timestamptz,
+  review_started_at timestamptz,
   decided_at timestamptz,
   payment_opened_at timestamptz,
   enrolled_at timestamptz,
@@ -373,7 +357,6 @@ alter table public.terms enable row level security;
 alter table public.students enable row level security;
 alter table public.teachers enable row level security;
 alter table public.courses enable row level security;
-alter table public.open_day_slots enable row level security;
 alter table public.applications enable row level security;
 alter table public.application_course_choices enable row level security;
 alter table public.application_notes enable row level security;
@@ -480,12 +463,6 @@ create policy "courses readable by signed-in users" on public.courses
 for select using (auth.uid() is not null);
 
 create policy "admins manage courses" on public.courses
-for all using (public.is_admin()) with check (public.is_admin());
-
-create policy "open day slots readable by signed-in users" on public.open_day_slots
-for select using (auth.uid() is not null);
-
-create policy "admins manage open day slots" on public.open_day_slots
 for all using (public.is_admin()) with check (public.is_admin());
 
 create policy "parents read own applications" on public.applications

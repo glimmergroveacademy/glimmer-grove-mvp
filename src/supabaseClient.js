@@ -83,6 +83,31 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
   return data
 }
 
+export async function saveStudentProfile({ student }) {
+  const supabase = await getSupabase()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录家长账号')
+  await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
+
+  const payload = {
+    parent_id: user.id,
+    full_name: student.fullName,
+    grade: student.grade,
+    birthdate: student.birthdate || null,
+    elementary_school: student.school || '',
+    allergies: student.allergies || '',
+    notes: student.notes || ''
+  }
+
+  const query = student.id
+    ? supabase.from('students').update(payload).eq('id', student.id).eq('parent_id', user.id)
+    : supabase.from('students').insert(payload)
+
+  const { data, error } = await query.select('*').single()
+  if (error) throw error
+  return data
+}
+
 export async function updateTransportRequestStatus({ requestId, status }) {
   const supabase = await getSupabase()
   const { data, error } = await supabase
@@ -163,8 +188,7 @@ export async function updateApplicationStatus({ applicationId, status }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()
   const timestampByStatus = {
-    open_day_invited: { invited_at: now },
-    open_day_attended: { attended_at: now },
+    under_review: { review_started_at: now },
     accepted: { decided_at: now },
     waitlisted: { decided_at: now },
     declined: { decided_at: now },

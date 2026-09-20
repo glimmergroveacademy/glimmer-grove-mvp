@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 4, "column": 0}, "map": {"version":3,"sources":["file:///Users/shuw/Downloads/glimmer-grove-mvp/app/layout.jsx"],"sourcesContent":["import '../src/styles.css'\n\nexport const metadata = {\n  title: '拾光中文学校 | Glimmer Grove Academy',\n  description: 'Enrollment, billing, class communication and media portal'\n}\n\nexport const viewport = {\n  themeColor: '#173f36',\n  width: 'device-width',\n  initialScale: 1\n}\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang=\"zh-CN\">\n      <body>{children}</body>\n    </html>\n  )\n}\n"],"names":["metadata","title","description","viewport","themeColor","width","initialScale","RootLayout","children","lang"],"mappings":";;;;;;;;;;;AAEO,MAAMA,WAAW;IACtBC,OAAO;IACPC,aAAa;AACf;AAEO,MAAMC,WAAW;IACtBC,YAAY;IACZC,OAAO;IACPC,cAAc;AAChB;AAEe,SAASC,WAAW,EAAEC,QAAQ,EAAE;IAC7C,qBACE,8OAAC;QAAKC,MAAK;kBACT,cAAA,8OAAC;sBAAMD;;;;;;;;;;;AAGb"}},
+    {"offset": {"line": 48, "column": 0}, "map": {"version":3,"sources":["file:///Users/shuw/Downloads/glimmer-grove-mvp/node_modules/next/src/server/route-modules/app-page/vendored/rsc/react-jsx-dev-runtime.ts"],"sourcesContent":["module.exports = (\n  require('../../module.compiled') as typeof import('../../module.compiled')\n).vendored['react-rsc']!.ReactJsxDevRuntime\n"],"names":["module","exports","require","vendored","ReactJsxDevRuntime"],"mappings":"AAAAA,OAAOC,OAAO,GACZC,QAAQ,4HACRC,QAAQ,CAAC,YAAY,CAAEC,kBAAkB","ignoreList":[0]}}]
+}

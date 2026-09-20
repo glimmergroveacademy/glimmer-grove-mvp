@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev -p 4173",
+    "dev": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
+    "dev:parent": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
+    "dev:admin": "NEXT_PUBLIC_DEFAULT_ROLE=admin NEXT_PUBLIC_DEFAULT_PAGE=admin next dev -p 4174",
     "build": "next build",
     "start": "next start -p 4173"
   },

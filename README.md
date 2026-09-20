@@ -4,8 +4,8 @@ A responsive, installable web-app prototype for 拾光中文学校 / Glimmer Gro
 
 ## Included flows
 
-- Parent dashboard, course browsing, application submission and Open Day status
-- Admin Open Day workflow: invite, attended/no-show, accept/waitlist/decline
+- Parent dashboard, course browsing, application submission and review status
+- Admin review workflow: start review, accept, waitlist, decline, withdraw
 - Payment opens only after acceptance; no payment link is shown during initial registration/application
 - Morning Star-inspired billing model: invoices, payments, reminders, deposits, payment imports
 - QuickPay/Zelle manual confirmation path, with optional Stripe Checkout route
@@ -48,8 +48,7 @@ The intended admissions flow is:
 ```text
 Parent registers
   -> Student application submitted
-  -> Admin invites to Open Day
-  -> Admin marks attended / no-show
+  -> Admin reviews application
   -> Admin accepts / waitlists / declines
   -> Only accepted applications can open payment
   -> Invoice created
