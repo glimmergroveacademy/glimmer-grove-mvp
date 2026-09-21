@@ -21,7 +21,8 @@ let courses = [
         color: 'sun',
         icon: '文',
         desc: '识字、阅读、故事表达与文化活动。提交申请时再选择适合的课程级别。',
-        bookFee: 80
+        bookFee: 80,
+        billingMonths: 4.5
     },
     {
         id: 'math2',
@@ -36,7 +37,8 @@ let courses = [
         color: 'sage',
         icon: '数',
         desc: '条形建模、逻辑推理与趣味数学挑战。提交申请时再选择适合的课程级别。',
-        bookFee: 0
+        bookFee: 0,
+        billingMonths: 4.5
     },
     {
         id: 'camp',
@@ -51,7 +53,26 @@ let courses = [
         color: 'moon',
         icon: '月',
         desc: '做月饼、创意手工、户外活动和桌游。',
-        bookFee: 0
+        bookFee: 0,
+        billingMonths: 1
+    }
+];
+const weeklyHomework = [
+    {
+        courseId: 'cn1',
+        title: '马立平中文 Week 1 作业',
+        teacher: '申老师',
+        due: '9/27 前完成',
+        summary: '',
+        filename: 'maliping-week-1-homework.txt'
+    },
+    {
+        courseId: 'math2',
+        title: '新加坡数学 Week 1 作业',
+        teacher: '杨老师',
+        due: '9/27 前完成',
+        summary: '',
+        filename: 'singapore-math-week-1-homework.txt'
     }
 ];
 const roster = [
@@ -111,6 +132,7 @@ const S = {
     payments: [],
     enrollments: [],
     transportRequests: [],
+    homework: weeklyHomework,
     portalMessages: [],
     students: [],
     applications: [],
@@ -166,6 +188,11 @@ const nav = {
             'courses',
             '册',
             '课程'
+        ],
+        [
+            'gallery',
+            '作',
+            '作业'
         ],
         [
             'transport',
@@ -354,10 +381,12 @@ const createDemoParentUser = ({ email, fullName, phone })=>({
             phone: phone || ''
         }
     });
-const demoStorageKey = 'glimmer-grove-demo-state-v2';
+const demoStorageKey = 'glimmer-grove-demo-state-v4';
 const legacyDemoStorageKeys = [
-    'glimmer-grove-demo-state-v1'
+    'glimmer-grove-demo-state-v1',
+    'glimmer-grove-demo-state-v2'
 ];
+const previousDemoStorageKey = 'glimmer-grove-demo-state-v3';
 const demoStateFields = [
     'students',
     'applications',
@@ -366,17 +395,46 @@ const demoStateFields = [
     'enrolled',
     'payments',
     'enrollments',
-    'messages'
+    'messages',
+    'homework'
 ];
 function loadDemoState() {
     if (__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["isProductionConnected"]) return;
     try {
         legacyDemoStorageKeys.forEach((key)=>localStorage.removeItem(key));
-        const saved = JSON.parse(localStorage.getItem(demoStorageKey) || '{}');
+        const current = localStorage.getItem(demoStorageKey);
+        const previous = localStorage.getItem(previousDemoStorageKey);
+        const saved = JSON.parse(current || previous || '{}');
+        const migratedFromPrevious = !current && Boolean(previous);
+        if (migratedFromPrevious && Array.isArray(saved.applications)) {
+            saved.applications = saved.applications.map((app)=>[
+                    'withdrawn',
+                    'declined'
+                ].includes(app.status) ? {
+                    ...app,
+                    status: 'submitted',
+                    paymentOpen: false,
+                    notes: '申请已提交，等待学校审核。'
+                } : app);
+            saved.invoices = [];
+            saved.enrolled = [];
+        }
         demoStateFields.forEach((field)=>{
             if (Array.isArray(saved[field])) S[field] = saved[field];
         });
+        if (!Array.isArray(S.homework)) S.homework = weeklyHomework;
+        S.homework = S.homework.map((homework)=>[
+                '朗读课文第 3 页两遍，练习“秋、月、家、爱”四个字，并请家长签名。',
+                '完成数感练习 1-2 页：10 以内加减、找规律、用图形解释答案。'
+            ].includes(homework.summary) ? {
+                ...homework,
+                summary: ''
+            } : homework);
         if (Array.isArray(saved.courses) && saved.courses.length) courses = saved.courses;
+        if (migratedFromPrevious) {
+            localStorage.removeItem(previousDemoStorageKey);
+            saveDemoState();
+        }
     } catch  {
         localStorage.removeItem(demoStorageKey);
     }
@@ -456,6 +514,64 @@ const normalizeGradeLabel = (grade)=>({
         'Grade 5': 'Grade 5'
     })[grade] || grade || '';
 const applicationCourseLevel = (app)=>normalizeGradeLabel(app.notes?.match(/课程级别[:：]\s*([^\n]+)/)?.[1]?.trim() || app.grade);
+const applicationPaymentPreference = (app)=>app.paymentPreference || app.notes?.match(/付款偏好[:：]\s*([^\n]+)/)?.[1]?.trim() || '';
+const inferredPaymentPlan = (app)=>app.paymentPlan || (S.invoices.find((invoice)=>invoice.applicationId === app.id)?.item?.toLowerCase().includes('monthly') ? 'monthly' : '');
+const paymentPlanLabel = (app)=>inferredPaymentPlan(app) === 'monthly' ? 'M' : inferredPaymentPlan(app) === 'semester' ? 'Full' : '';
+const courseAllowsMonthly = (course)=>course?.cat === '中文';
+const courseBillingUnit = (course)=>courseAllowsMonthly(course) ? ' / month' : ' / semester';
+const courseSemesterTuition = (course, months1 = course?.billingMonths || 4.5)=>courseAllowsMonthly(course) ? (course?.price || 0) * months1 : course?.price || 0;
+const courseMonthlyTuition = (course)=>courseAllowsMonthly(course) ? course?.price || 0 : course?.price || 0;
+const activeTransportForStudent = (studentId)=>S.transportRequests.find((request)=>request.studentId === studentId && [
+            'approved',
+            'active'
+        ].includes(request.status));
+const transportAmountForSchool = (schoolName, plan)=>{
+    const note = transportPriceForSchool(schoolName);
+    const monthly = Number(note.match(/\$(\d+(?:\.\d+)?)\s*per Month/i)?.[1] || 0);
+    const semester = Number(note.match(/\$(\d+(?:\.\d+)?)\s*Full Semester/i)?.[1] || 0);
+    return plan === 'monthly' ? monthly : semester;
+};
+const termBillingMonths = (termId)=>{
+    const term = S.terms.find((item)=>item.id === termId);
+    return Number(term?.billing_months || term?.billingMonths || 4.5);
+};
+const applicationBillingMonths = (app)=>Number(app?.billingMonths || termBillingMonths(app?.termId) || 4.5);
+const applicationAllowsMonthly = (app)=>app.courseIds.some((courseId)=>courseAllowsMonthly(courseById(courseId))) || Boolean(activeTransportForStudent(app.studentId));
+const invoiceForApplication = (app)=>S.invoices.find((invoice)=>invoice.applicationId === app?.id);
+const invoicePaidForApplication = (app)=>{
+    const invoice = invoiceForApplication(app);
+    return Boolean(invoice && (invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0)));
+};
+const nextMonthLabel = ()=>{
+    const date = new Date();
+    date.setMonth(date.getMonth() + 1);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')} 月度提醒`;
+};
+const estimatedMonthlyAmount = (app)=>{
+    const invoice = invoiceForApplication(app);
+    if (invoice?.item?.toLowerCase().includes('monthly')) return invoice.total || 0;
+    return app.courseIds.reduce((sum, courseId)=>{
+        const course = courseById(courseId);
+        return sum + courseMonthlyTuition(course);
+    }, 0);
+};
+const parentEstimatedNextMonthDue = ()=>parentApplications().filter((app)=>[
+            'payment_open',
+            'invoiced',
+            'paid',
+            'enrolled'
+        ].includes(app.status) && inferredPaymentPlan(app) === 'monthly').reduce((sum, app)=>sum + estimatedMonthlyAmount(app), 0);
+const billingReminderCard = ()=>{
+    const amount = parentEstimatedNextMonthDue();
+    return `<section class="billing-reminder card">
+    <div>
+      <span class="eyebrow">${nextMonthLabel()}</span>
+      <strong>Estimated amount due next month ${usd(amount)}</strong>
+      <p>预计月费 ${usd(amount)} · 正式金额以月度账单为准</p>
+    </div>
+    <button class="button secondary" data-page="billing">查看账单</button>
+  </section>`;
+};
 const appLabel = (status)=>applicationLabels[status] || [
         status,
         'pending'
@@ -480,6 +596,10 @@ const parentAppLabel = (status)=>{
     ].includes(status)) return [
         '已通过审核',
         'paid'
+    ];
+    if (status === 'waitlisted') return [
+        'Waitlist',
+        'pending'
     ];
     if (status === 'declined') return [
         '待定',
@@ -524,6 +644,18 @@ const adminAppLabel = (status)=>{
         'pending'
     ];
 };
+const adminStatusLabel = (app)=>{
+    const [label, labelClass] = adminAppLabel(app.status);
+    const plan = [
+        'payment_open',
+        'invoiced',
+        'paid'
+    ].includes(app.status) ? paymentPlanLabel(app) : '';
+    return [
+        `${label}${plan ? `(${plan})` : ''}`,
+        labelClass
+    ];
+};
 const canParentPay = (app)=>[
         'payment_open',
         'invoiced'
@@ -532,6 +664,7 @@ const parentSchoolStatus = (app)=>{
     return parentAppLabel(app.status)[0];
 };
 const parentApplicationNote = (app)=>{
+    if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '付款已确认，等待学校最终确认入班。';
     if (app.status === 'submitted') return '申请已提交，等待学校审核。';
     if (app.status === 'under_review') return '学校正在审核申请，如需补充信息会主动联系你。';
     if (app.status === 'accepted') return '已录取。学校开放付款后，这张申请会显示付款入口。';
@@ -545,6 +678,7 @@ const parentApplicationNote = (app)=>{
     return '申请已提交。学校会在有更新时通知你。';
 };
 const parentNextAction = (app)=>{
+    if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '下一步：等待学校确认入班';
     if (canParentPay(app)) return '下一步：完成付款';
     if ([
         'paid',
@@ -734,6 +868,7 @@ function mapRemoteCourse(course) {
         capacity: course.capacity || 12,
         time: time || '时间待定',
         term,
+        billingMonths: Number(course.terms?.billing_months || course.billing_months || 4.5),
         price: (course.tuition_cents || 0) / 100,
         seats: Math.max(0, (course.capacity || 12) - 1),
         color: course.category === '数学' ? 'sage' : course.category === '美术' ? 'terracotta' : course.category === '舞蹈' ? 'moon' : course.category === '阅读' ? 'sage' : course.category === '课后班' ? 'terracotta' : course.category === 'Camp' ? 'moon' : 'sun',
@@ -758,6 +893,10 @@ function mapRemoteApplication(app) {
         courseIds: choices.length ? choices.map((choice)=>choice.course_id) : [],
         status: app.status,
         notes: app.parent_notes || app.admin_notes || '申请已提交，等待学校审核。',
+        paymentPreference: applicationPaymentPreference({
+            notes: app.parent_notes || app.admin_notes || ''
+        }),
+        paymentPlan: app.payment_plan || '',
         paymentOpen: [
             'payment_open',
             'invoiced',
@@ -889,6 +1028,7 @@ function home() {
       <div><span class="pill light">✦ 下午好，${activeParentName()}</span><h1>${apps.length ? `${apps.length} 个当前申请` : '还没有申请'}</h1><p>${apps.length ? `${children || 1} 个孩子 · ${waiting.length} 个等待学校处理 · ${paymentOpen.length} 个付款待处理` : '请先添加孩子档案，再为孩子添加课程或接送申请。'}</p><button class="button cream" data-page="children">管理孩子 ›</button></div>
       <div class="tree-art"><span>审</span><i></i><i></i><i></i></div>
     </section>
+    ${billingReminderCard()}
     <div class="stat-grid parent-stats">
       ${stat('孩', '孩子数量', String(children || S.students.length || 0), '按孩子分组查看申请', 'green')}
       ${stat('审', '等待学校处理', String(waiting.length), '审核 / 决定 / 开放付款', 'gold')}
@@ -974,6 +1114,7 @@ function applicationCards(apps) {
         const courseNames = app.courseIds.map((id)=>courseDisplayTitle(courseById(id))).filter(Boolean).join('、');
         return `<article class="application-card">
       <div class="application-card-head"><div><p class="item-title">${app.student}</p><p class="item-meta">${app.grade} · ${courseNames || '未选择课程'}</p></div><span class="status ${labelClass}">${label}</span></div>
+      <p class="item-meta">付款偏好：${applicationPaymentPreference(app) || '未选择'}</p>
       <p class="application-next">${parentNextAction(app)}</p>
       <p class="item-meta">${parentApplicationNote(app)}</p>
       ${progressTimeline(parentProgress(app))}
@@ -1082,11 +1223,13 @@ function courseEnrollmentSummary(courseList) {
 }
 function courseCard(course) {
     const open = course.status !== 'closed';
+    const months1 = course.billingMonths || 4.5;
+    const billingNote = courseAllowsMonthly(course) ? `${course.term} · 可按月或整学期付款 · 整学期约 ${usd(courseSemesterTuition(course, months1))}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}` : `${course.term} · 整学期价格${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}`;
     return `<article class="course-card" data-cat="${course.cat}" data-key="${course.title} ${course.en}">
     <div class="course-cover ${course.color}"><span>${course.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
       <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li></ul>
-      <div class="course-footer"><div><strong>${usd(course.price)}</strong><small>${course.term}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}</small></div>
+      <div class="course-footer"><div><strong>${usd(course.price)}${courseBillingUnit(course)}</strong><small>${billingNote}</small></div>
         ${S.role === 'admin' ? `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
       ${S.role === 'admin' ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
@@ -1190,7 +1333,33 @@ function galleryPage() {
             '点'
         ]
     ];
-    return `${head('CLASS MOMENTS', S.role === 'teacher' ? '发布作业、照片和视频' : '班级作业与照片', S.role === 'teacher' ? '老师发布后，家长端只显示当前班级的最新内容。' : '只有本班已验证的家庭和老师可以查看。', S.role === 'teacher' ? '<label class="button primary" for="photos">▧ 上传课堂内容</label><input id="photos" hidden multiple accept="image/*" type="file">' : '')}
+    const homeworkRows = S.homework.map((homework)=>{
+        const course = courseById(homework.courseId);
+        const published = Boolean(homework.summary?.trim());
+        const body = `${homework.title}\n${course?.title || ''} · ${homework.teacher}\n本周 9/21-9/27\n\n${homework.summary || '老师尚未发布本周作业。'}\n\nVisible after sign-in only; homework is not sent by email.`;
+        return `<article class="homework-item">
+      <div class="course-symbol ${course?.color || 'sun'}">${course?.icon || '作'}</div>
+      <div>
+        <strong>${homework.title}</strong>
+        <span>${course?.title || '课程'} · ${homework.teacher} · ${homework.due}</span>
+        <p>${published ? homework.summary : '老师尚未发布本周作业。发布后家长登录即可查看和下载。'}</p>
+      </div>
+      ${published ? `<a class="button secondary" href="data:text/plain;charset=utf-8,${encodeURIComponent(body)}" download="${homework.filename}">下载</a>` : '<span class="status pending">未发布</span>'}
+    </article>`;
+    }).join('');
+    const parentHomework = S.role === 'parent' ? `<section class="homework-update card">
+        <div>
+          <span class="eyebrow">Weekly Homework</span>
+          <strong>本周作业下载</strong>
+          <p>本周 9/21–9/27 · 仅登录后可见，不通过邮件发送</p>
+          <small>Visible after sign-in only; homework is not sent by email</small>
+        </div>
+      </section>
+      <section class="homework-list">
+        ${homeworkRows}
+      </section>` : '';
+    return `${head('CLASS MOMENTS', S.role === 'teacher' ? '发布作业、照片和视频' : '日常学习与汇报', S.role === 'teacher' ? '老师发布后，家长端只显示当前班级的最新内容。' : 'Weekly Learning Update', S.role === 'teacher' ? '<label class="button primary" for="photos">▧ 上传课堂内容</label><input id="photos" hidden multiple accept="image/*" type="file">' : '')}
+    ${parentHomework}
     <div class="privacy-banner"><b>✓</b><div><strong>隐私相册</strong><span>照片和作业文件应存放在 Supabase private bucket，通过短期 signed URL 访问。</span></div></div>
     <div class="gallery-grid">${S.uploads.map((file)=>`<figure><img src="${file.url}" alt="${file.name}"><figcaption><strong>${file.name}</strong><span>刚刚上传 · 老师端</span></figcaption></figure>`).join('')}${stock.map((item, index)=>`<figure><div class="photo-placeholder" style="background:${item[1]}"><span>${item[2]}</span><i>Glimmer Grove</i></div><figcaption><strong>${item[0]}</strong><span>9月 ${10 - index}日 · 申老师</span></figcaption></figure>`).join('')}</div>`;
 }
@@ -1209,25 +1378,38 @@ function billingPage() {
             'enrolled'
         ].includes(app.status);
     });
-    const rows = visibleInvoices.map((invoice)=>[
+    const paidTotal = visibleInvoices.reduce((sum, invoice)=>sum + (invoice.paid || 0), 0);
+    const dueTotal = visibleInvoices.reduce((sum, invoice)=>sum + Math.max(0, (invoice.total || 0) - (invoice.paid || 0)), 0);
+    const unpaidCount = visibleInvoices.filter((invoice)=>invoice.status !== 'paid').length;
+    const rows = visibleInvoices.map((invoice)=>{
+        const paid = invoice.status === 'paid';
+        const partial = invoice.status === 'partial' || (invoice.paid || 0) > 0 && (invoice.paid || 0) < (invoice.total || 0);
+        const balance = Math.max(0, (invoice.total || 0) - (invoice.paid || 0));
+        const actions = `<div class="admin-actions"><button class="icon-button" data-invoice="${invoice.id}">▤</button>${admin && !paid ? `<button class="button rust compact-action" data-invoice-confirm="${invoice.id}">确认收款</button>` : ''}</div>`;
+        return [
             invoice.id,
             invoice.due,
             invoice.student,
             invoice.item,
             invoice.method,
             `<b>${usd(invoice.total)}</b>`,
-            `<span class="status ${invoice.status === 'paid' ? 'paid' : 'pending'}">${invoice.status === 'paid' ? '已支付' : '待支付'}</span>`,
-            `<button class="icon-button" data-invoice="${invoice.id}">▤</button>`
-        ]);
+            usd(invoice.paid || 0),
+            `<b>${usd(balance)}</b>`,
+            `<span class="status ${paid ? 'paid' : 'pending'}">${paid ? '已支付' : partial ? 'Partially paid' : '待支付'}</span>`,
+            actions
+        ];
+    });
     return `${head('BILLING', admin ? '财务与账单' : '账单与付款', admin ? 'Morning Star 风格账单模型：invoice、payment、reminder、import、deposit。' : '只有学校确认并开放付款后，账单和付款说明才会显示。')}
-    ${admin ? `<div class="stat-grid">${stat('$', '本月已收', '$1,200', '2 笔付款', 'green')}${stat('◷', '待收款', '$780', '1 个家庭', 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : paymentGateCard()}
+    ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张 invoice`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : `${billingReminderCard()}${paymentGateCard()}`}
     <section class="card table-card"><div class="section-title"><div><h2>${admin ? '最近交易' : 'Invoice 历史'}</h2><p>${visibleInvoices.length} 条可见账单</p></div><button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button></div>${table(rows, [
         'Invoice',
         '到期',
         '学生',
         '项目',
         '付款方式',
-        '金额',
+        '总额',
+        '已付',
+        '余额',
         '状态',
         ''
     ])}</section>`;
@@ -1244,13 +1426,29 @@ function teacherPage() {
     const teacher = currentTeacher();
     const ownCourses = teacherCourses();
     const ownEnrollments = teacherEnrollments();
+    const teacherCourseOptions = (ownCourses.length ? ownCourses : courses.slice(0, 2)).map((course)=>`<option value="${course.id}">${courseDisplayTitle(course)}</option>`).join('');
+    const latestHomework = S.homework.filter((homework)=>homework.summary?.trim()).slice().reverse();
     if (__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["isProductionConnected"] && !teacher) {
         return `${head('TEACHER WORKSPACE', '老师工作台', '请联系管理员把你的登录邮箱添加到老师管理。')}
       <section class="card"><div class="section-title"><div><h2>未绑定老师资料</h2><p>当前登录邮箱：${S.user?.email || 'unknown'}</p></div></div><p class="tiny">管理员需要在“老师管理”里新增老师，并填写同一个 email，然后在课程管理中把课程分配给这位老师。</p></section>`;
     }
     return `${head('TEACHER WORKSPACE', '老师工作台', `${teacher?.full_name || '老师'} 只能看到自己负责的课程和学生。`)}
     <div class="stat-grid">${stat('册', '我的课程', String(ownCourses.length || courses.slice(0, 2).length), '已分配课程', 'green')}${stat('人', '我的学生', String(ownEnrollments.length || roster.length), '正式报名名单', 'gold')}${stat('◌', '消息', '可用', '家校沟通', 'rust')}</div>
-    <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2><span>日</span></div>${(ownCourses.length ? ownCourses : courses.slice(0, 2)).map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="messages"><b>◌</b><strong>打开消息</strong><span>查看家校沟通</span></button></div></section>`;
+    <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2><span>日</span></div>${(ownCourses.length ? ownCourses : courses.slice(0, 2)).map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="messages"><b>◌</b><strong>打开消息</strong><span>查看家校沟通</span></button></div></section>
+    <section class="two-col">
+      <form class="card auth-form" id="homework-form">
+        <div class="section-title"><div><h2>发布本周作业</h2><p>家长登录后可见，不通过邮件发送。</p></div></div>
+        <label>课程<select class="field-input" id="homework-course">${teacherCourseOptions}</select></label>
+        <label>标题<input id="homework-title" value="Week 1 作业" required></label>
+        <label>完成时间<input id="homework-due" value="9/27 前完成" required></label>
+        <label>作业内容<textarea id="homework-summary" class="demo-textarea" placeholder="请老师输入本周作业内容..." required></textarea></label>
+        <button class="button primary wide" type="submit">发布作业</button>
+      </form>
+      <div class="card">
+        <div class="section-title"><div><h2>已发布作业</h2><p>${latestHomework.length} 条已发布</p></div></div>
+        ${latestHomework.length ? latestHomework.map((homework)=>`<div class="notice"><div class="mini-avatar">作</div><div><strong>${homework.title}</strong><small>${courseById(homework.courseId)?.title || '课程'} · ${homework.due}</small><p>${homework.summary}</p></div></div>`).join('') : '<p class="muted">还没有发布本周作业。</p>'}
+      </div>
+    </section>`;
 }
 function teachersPage() {
     const rows = S.teachers.map((teacher)=>[
@@ -1426,12 +1624,13 @@ function hasActiveTransportRequest(studentId) {
 function applicationAdminTable() {
     const visibleApps = filteredApplications();
     const rows = visibleApps.map((app)=>{
-        const [label, labelClass] = adminAppLabel(app.status);
+        const [label, labelClass] = adminStatusLabel(app);
         return [
             app.id,
             app.parent,
             app.student,
             app.courseIds.map((id)=>courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'),
+            applicationPaymentPreference(app) || '未选择',
             `<span class="status ${labelClass}">${label}</span>`,
             adminActions(app)
         ];
@@ -1441,6 +1640,7 @@ function applicationAdminTable() {
         '家长',
         '学生',
         '课程',
+        '付款偏好',
         '状态',
         '操作'
     ]);
@@ -1448,16 +1648,17 @@ function applicationAdminTable() {
 function adminActions(app) {
     const controls = [];
     if (app.status === 'submitted') {
-        controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:review">开始审核</button><button class="button secondary compact-action" data-app-action="${app.id}:withdraw">撤回</button>`);
+        controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:review">开始审核</button><button class="button danger compact-action" data-app-action="${app.id}:withdraw">撤回</button>`);
     }
-    if ([
-        'under_review',
-        'waitlisted'
-    ].includes(app.status)) {
-        controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button secondary compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button secondary compact-action" data-app-action="${app.id}:decline">拒绝</button><button class="button secondary compact-action" data-app-action="${app.id}:withdraw">撤回</button>`);
+    if (app.status === 'under_review') {
+        controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button secondary compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button secondary compact-action" data-app-action="${app.id}:submit">退回待审核</button>`);
+    }
+    if (app.status === 'waitlisted') {
+        controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button warning compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button danger compact-action" data-app-action="${app.id}:withdraw">撤回</button>`);
     }
     if (app.status === 'accepted') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:openpay">开放付款</button>`);
-    if (app.status === 'payment_open') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:confirm">确认收款</button>`);
+    if (app.status === 'payment_open' && !invoicePaidForApplication(app)) controls.push(`<button class="button rust compact-action" data-app-action="${app.id}:confirm">确认收款</button>`);
+    if (app.status !== 'enrolled' && invoicePaidForApplication(app)) controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:finalize">Finalize Enrollment</button>`);
     return `<div class="admin-actions">${controls.join('')}</div>`;
 }
 function enrollmentsPage() {
@@ -1554,6 +1755,8 @@ function backupPage() {
 function applicationModal(course) {
     const preferred = S.students.find((student)=>student.id === S.applicationStudentId && !hasActiveCourseApplication(student.id, course.id));
     const selectedStudent = preferred || S.students.find((student)=>!hasActiveCourseApplication(student.id, course.id)) || null;
+    const months1 = course.billingMonths || 4.5;
+    const priceSummary = courseAllowsMonthly(course) ? `${usd(course.price)} / month · 可一次性付清或按月支付 · 整学期约 ${usd(courseSemesterTuition(course, months1))}` : `${usd(course.price)} / semester · 仅整学期付款`;
     const levelOptions = gradeLabels.map((grade)=>`<option value="${grade}">${grade}</option>`).join('');
     const needsCourseLevel = [
         '中文',
@@ -1566,7 +1769,7 @@ function applicationModal(course) {
     }).join('')}</div>` : '<div class="order-box"><h3>请先添加孩子档案</h3><p class="tiny">孩子姓名、年级、学校和注意事项需要先保存在孩子档案里。</p><button class="button primary" data-page="children" data-close>去添加孩子</button></div>';
     return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">APPLICATION</span><h2>提交申请</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="steps"><span class="active">1 学生</span><i></i><span>2 意向</span><i></i><span>3 提交</span></div>
-    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>${courseDisplayTime(course)}</span></div></div>
+    <div class="modal-content" id="flow"><div class="selected-program"><div class="course-symbol ${course.color}">${course.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>${courseDisplayTime(course)} · ${priceSummary}</span></div></div>
       ${studentPicker}
       ${courseLevelField}
     </div>
@@ -1596,17 +1799,19 @@ function courseModal(course = {}) {
         '<option value="">TBD</option>'
     ].concat(S.teachers.map((teacher)=>`<option value="${teacher.id}" ${course.teacherId === teacher.id ? 'selected' : ''}>${teacher.full_name}</option>`)).join('');
     const termOptions = S.terms.map((term)=>`<option value="${term.id}" ${course.termId === term.id ? 'selected' : ''}>${term.name || `${term.year} ${term.season}`}</option>`).join('');
+    const selectedTerm = S.terms.find((term)=>term.id === course.termId) || S.terms[0];
+    const billingMonths = course.billingMonths || selectedTerm?.billing_months || selectedTerm?.billingMonths || 4.5;
     return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">COURSE</span><h2>${course.id ? '编辑课程' : '新建课程'}</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="course-form">
       <input type="hidden" id="course-id" value="${course.id || ''}">
       <label>课程名称<input class="field-input" id="course-title" required value="${courseDisplayTitle(course) || ''}" placeholder="马立平中文"></label>
       <label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === '美术' ? 'selected' : ''}>美术</option><option ${course.cat === '舞蹈' ? 'selected' : ''}>舞蹈</option><option ${course.cat === '阅读' ? 'selected' : ''}>阅读</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label>
       <label>授课老师<select class="field-input" id="course-teacher">${teacherOptions}</select></label>
-      <label>学期<select class="field-input" id="course-term">${termOptions}</select></label>
+      <div class="form-grid"><label>学期<select class="field-input" id="course-term">${termOptions}</select></label><label>本学期月数<input class="field-input" id="term-billing-months" type="number" min="1" max="12" step="0.5" value="${billingMonths}"></label></div>
       <label>星期<input class="field-input" id="course-weekday" value="${course.weekday || ''}" placeholder="周六"></label>
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
       <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${course.status !== 'closed' ? 'selected' : ''}>open</option><option value="closed" ${course.status === 'closed' ? 'selected' : ''}>closed</option></select></label></div>
-      <div class="form-grid"><label>学费<input class="field-input" id="course-tuition" type="number" min="0" step="1" value="${course.price || 0}"></label><label>书本费<input class="field-input" id="course-book-fee" type="number" min="0" step="1" value="${course.bookFee || 0}"></label></div>
+      <div class="form-grid"><label>学费（中文为月费，其他为整学期）<input class="field-input" id="course-tuition" type="number" min="0" step="1" value="${course.price || 0}"></label><label>书本费<input class="field-input" id="course-book-fee" type="number" min="0" step="1" value="${course.bookFee || 0}"></label></div>
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
       <label>课程介绍<textarea id="course-description" class="demo-textarea" placeholder="课程简介...">${course.desc || ''}</textarea></label>
       <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存课程</button></div>
@@ -1622,12 +1827,16 @@ function teacherModal() {
     </form></div></div>`;
 }
 function paymentPlanModal(applicationId) {
+    const app = S.applications.find((item)=>item.id === applicationId);
+    const months1 = applicationBillingMonths(app);
+    const canMonthly = app && applicationAllowsMonthly(app);
+    const courseSummary = app?.courseIds.map((courseId)=>courseDisplayTitle(courseById(courseId))).filter(Boolean).join('、') || '课程';
     return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">PAYMENT</span><h2>开放付款</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="modal-content">
-      <p class="muted">请选择这个家庭的付款方式。课程价格按学期价计算；按月付款时会按 4.5 个月拆分。</p>
+      <p class="muted">${courseSummary}。中文课价格按月保存，Full Semester 会按 ${months1} 个月计算；其他课程价格为整学期。</p>
       <div class="student-picker">
-        <button class="student-option" data-payment-plan="${applicationId}:semester"><div class="mini-avatar">$</div><div><strong>Full Semester</strong><span>生成整学期账单，包含课程学期学费、接送学期费和一次性费用。</span></div></button>
-        <button class="student-option" data-payment-plan="${applicationId}:monthly"><div class="mini-avatar">$</div><div><strong>Monthly</strong><span>生成本月账单，课程学费按学期价 / 4.5，接送按月费。</span></div></button>
+        <button class="student-option" data-payment-plan="${applicationId}:semester"><div class="mini-avatar">$</div><div><strong>Full Semester</strong><span>中文课按月费 × 学期月数；其他课程按整学期价格；包含一次性费用。</span></div></button>
+        ${canMonthly ? `<button class="student-option" data-payment-plan="${applicationId}:monthly"><div class="mini-avatar">$</div><div><strong>Monthly</strong><span>中文课按月费生成月度账单；其他课程仍按整学期收费。</span></div></button>` : '<div class="student-option disabled"><div class="mini-avatar">$</div><div><strong>Monthly 不适用</strong><span>这个申请没有中文课或已批准接送服务。</span></div></div>'}
       </div>
     </div>
     <div class="modal-actions"><button class="button secondary" data-close>取消</button></div></div></div>`;
@@ -1646,11 +1855,30 @@ function invoiceModal(invoice) {
             usd(invoice.total)
         ]
     ];
+    const confirmAction = S.role === 'admin' && invoice.status !== 'paid' ? `<button class="button rust" data-invoice-confirm="${invoice.id}">确认收款</button>` : '';
     return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>DUE</small><strong>${invoice.due}</strong><span>${locked ? 'Payment locked' : 'Payment open'}</span></div></div>${table(lineItems, [
         'Description',
         'Qty',
         'Amount'
-    ])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校通知。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button><button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`;
+    ])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校通知。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${confirmAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`;
+}
+function paymentConfirmModal(invoice) {
+    const balance = Math.max(0, (invoice?.total || 0) - (invoice?.paid || 0));
+    return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">PAYMENT</span><h2>记录收款</h2></div><button class="icon-button" data-close>×</button></div>
+    <form class="modal-content auth-form" id="payment-confirm-form">
+      <input type="hidden" id="payment-invoice-id" value="${invoice?.id || ''}">
+      <div class="order-box">
+        <div><span>Invoice</span><b>${invoice?.id || ''}</b></div>
+        <div><span>Total</span><b>${usd(invoice?.total || 0)}</b></div>
+        <div><span>已付</span><b>${usd(invoice?.paid || 0)}</b></div>
+        <div><span>剩余</span><b>${usd(balance)}</b></div>
+      </div>
+      <label>本次收款金额<input class="field-input" id="payment-amount" type="number" min="0.01" max="${balance}" step="0.01" value="${balance}" required></label>
+      <label>Reference / Confirmation<input class="field-input" id="payment-reference" placeholder="BOA confirmation, Zelle reference, email hash..."></label>
+      <label>备注<textarea class="demo-textarea" id="payment-note" placeholder="例如：BOA email import / parent split payment / 第 1 笔付款"></textarea></label>
+      <p class="tiny">如果本次金额小于剩余金额，invoice 会标记为 partially paid；付清后才会显示 Finalize Enrollment。</p>
+      <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">确认这笔收款</button></div>
+    </form></div></div>`;
 }
 function toast(text) {
     const element = document.createElement('div');
@@ -1712,6 +1940,31 @@ function bind() {
             render();
         }
     });
+    $('#homework-form')?.addEventListener('submit', (event)=>{
+        event.preventDefault();
+        const courseId = $('#homework-course').value;
+        const course = courseById(courseId);
+        const title = $('#homework-title').value.trim();
+        const due = $('#homework-due').value.trim();
+        const summary = $('#homework-summary').value.trim();
+        if (!courseId || !title || !due || !summary) {
+            toast('请填写完整作业内容');
+            return;
+        }
+        const homework = {
+            courseId,
+            title: title.includes(course?.title || '') ? title : `${course?.title || ''} ${title}`.trim(),
+            teacher: course?.teacher || currentTeacher()?.full_name || '老师',
+            due,
+            summary,
+            filename: `${courseId}-weekly-homework.txt`
+        };
+        const index = S.homework.findIndex((item)=>item.courseId === courseId);
+        if (index >= 0) S.homework[index] = homework;
+        else S.homework.push(homework);
+        toast('作业已发布到家长端');
+        render();
+    });
     $$('[data-filter]').forEach((button)=>button.onclick = ()=>{
             $$('[data-filter]').forEach((item)=>item.classList.remove('active'));
             button.classList.add('active');
@@ -1766,6 +2019,7 @@ function bind() {
     $('#course-form')?.addEventListener('submit', handleCourseSubmit);
     $('#teacher-form')?.addEventListener('submit', handleTeacherSubmit);
     $('#student-form')?.addEventListener('submit', handleStudentSubmit);
+    $('#payment-confirm-form')?.addEventListener('submit', handlePaymentConfirmSubmit);
     $('#transport-form')?.addEventListener('submit', handleTransportSubmit);
     $('#transport-student')?.addEventListener('change', (event)=>{
         S.transportStudentId = event.target.value;
@@ -1783,6 +2037,13 @@ function bind() {
             modalBind();
         });
     $$('[data-app-action]').forEach((button)=>button.onclick = ()=>updateApplication(button.dataset.appAction));
+    $$('[data-invoice-confirm]').forEach((button)=>button.onclick = ()=>{
+            const invoice = S.invoices.find((item)=>item.id === button.dataset.invoiceConfirm);
+            if (!invoice) return toast('找不到这张 invoice');
+            $('#modal')?.remove();
+            document.body.insertAdjacentHTML('beforeend', paymentConfirmModal(invoice));
+            modalBind();
+        });
     $$('[data-payment-plan]').forEach((button)=>button.onclick = ()=>{
             $('#modal')?.remove();
             updateApplication(`openpay:${button.dataset.paymentPlan}`);
@@ -1811,6 +2072,7 @@ function backupDatasets() {
                 term: course.term,
                 time: courseDisplayTime(course),
                 tuition: course.price,
+                billing_months: course.billingMonths || 4.5,
                 book_fee: course.bookFee,
                 status: course.status || 'open'
             })),
@@ -1948,12 +2210,13 @@ function exportBackupCsv() {
 async function handleCourseSubmit(event) {
     event.preventDefault();
     try {
-        await (0, __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$supabaseClient$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["saveCourse"])({
+        const coursePayload = {
             id: $('#course-id')?.value || '',
             title: $('#course-title')?.value.trim(),
             category: $('#course-category')?.value,
             teacherId: $('#course-teacher')?.value || '',
             termId: $('#course-term')?.value || '',
+            termBillingMonths: $('#term-billing-months')?.value || 4.5,
             weekday: $('#course-weekday')?.value.trim(),
             startsAt: $('#course-starts')?.value || '',
             endsAt: $('#course-ends')?.value || '',
@@ -1963,9 +2226,44 @@ async function handleCourseSubmit(event) {
             bookFee: $('#course-book-fee')?.value,
             location: $('#course-location')?.value.trim(),
             description: $('#course-description')?.value.trim()
-        });
+        };
+        if (__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["isProductionConnected"]) {
+            await (0, __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$supabaseClient$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["saveCourse"])(coursePayload);
+            await refreshRemoteData();
+        } else {
+            const existing = courseById(coursePayload.id);
+            const term = S.terms.find((item)=>item.id === coursePayload.termId);
+            if (term) term.billingMonths = Number(coursePayload.termBillingMonths || 4.5);
+            const localCourse = {
+                id: existing?.id || `course-${Math.floor(Math.random() * 9000 + 1000)}`,
+                title: coursePayload.title,
+                en: coursePayload.category,
+                cat: coursePayload.category,
+                teacher: existing?.teacher || 'TBD',
+                teacherId: coursePayload.teacherId,
+                weekday: coursePayload.weekday,
+                startsAt: coursePayload.startsAt,
+                endsAt: coursePayload.endsAt,
+                time: [
+                    coursePayload.startsAt,
+                    coursePayload.endsAt
+                ].filter(Boolean).join('-') || existing?.time || '',
+                termId: coursePayload.termId,
+                term: term?.name || existing?.term || '当前学期',
+                price: Number(coursePayload.tuition || 0),
+                seats: Number(coursePayload.capacity || 12),
+                capacity: Number(coursePayload.capacity || 12),
+                status: coursePayload.status,
+                color: existing?.color || (coursePayload.category === '数学' ? 'sage' : coursePayload.category === 'Camp' ? 'moon' : 'sun'),
+                icon: existing?.icon || (coursePayload.category === '数学' ? '数' : coursePayload.category === 'Camp' ? '月' : '文'),
+                desc: coursePayload.description,
+                bookFee: Number(coursePayload.bookFee || 0),
+                billingMonths: Number(coursePayload.termBillingMonths || 4.5)
+            };
+            if (existing) Object.assign(existing, localCourse);
+            else courses.push(localCourse);
+        }
         $('#modal')?.remove();
-        await refreshRemoteData();
         S.page = 'courses';
         render();
         toast('课程已保存');
@@ -2053,6 +2351,52 @@ async function handleTransportSubmit(event) {
         toast('接送申请已提交');
     } catch (error) {
         toast(error.message || '接送申请提交失败');
+    }
+}
+async function handlePaymentConfirmSubmit(event) {
+    event.preventDefault();
+    const invoiceId = $('#payment-invoice-id')?.value;
+    const invoice = S.invoices.find((item)=>item.id === invoiceId);
+    try {
+        if (!invoice) throw new Error('找不到这张 invoice');
+        const balance = Math.max(0, (invoice.total || 0) - (invoice.paid || 0));
+        const amount = Number($('#payment-amount')?.value || 0);
+        if (amount <= 0) throw new Error('请输入有效收款金额');
+        if (amount > balance) throw new Error(`本次金额不能超过剩余金额 ${usd(balance)}`);
+        const reference = $('#payment-reference')?.value.trim();
+        const note = $('#payment-note')?.value.trim() || 'Admin manual partial payment';
+        if (__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["isProductionConnected"] && invoice.applicationId) {
+            await (0, __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$supabaseClient$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["confirmManualPaymentForApplication"])({
+                applicationId: invoice.applicationId,
+                invoiceId: invoice.id,
+                provider: __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].paymentMode === 'stripe' ? 'stripe' : 'quickpay',
+                amountCents: Math.round(amount * 100),
+                reference,
+                note
+            });
+            await refreshRemoteData();
+        } else {
+            invoice.paid = Math.min(invoice.total, (invoice.paid || 0) + amount);
+            invoice.status = invoice.paid >= invoice.total ? 'paid' : 'partial';
+            S.payments.unshift({
+                id: `pay-${Math.floor(Math.random() * 9000 + 1000)}`,
+                invoiceId: invoice.id,
+                applicationId: invoice.applicationId || '',
+                student: invoice.student,
+                provider: __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].paymentMode === 'stripe' ? 'stripe' : 'quickpay',
+                amount,
+                reference: reference || `manual-${invoice.id}-${Date.now()}`,
+                note,
+                receivedAt: new Date().toISOString()
+            });
+            const app = S.applications.find((item)=>item.id === invoice.applicationId);
+            if (app) app.notes = invoice.status === 'paid' ? '财务已确认收款，等待学校最终确认入班。' : `已部分收款 ${usd(invoice.paid)}，剩余 ${usd(Math.max(0, invoice.total - invoice.paid))}。`;
+        }
+        $('#modal')?.remove();
+        render();
+        toast(invoice.status === 'paid' ? '收款已确认，invoice 已付清' : '已记录部分收款');
+    } catch (error) {
+        toast(error.message || '收款确认失败');
     }
 }
 async function handleStudentSubmit(event) {
@@ -2197,7 +2541,16 @@ function paymentPanel(total, invoiceId) {
     if (__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].paymentMode === 'stripe') {
         return `<div class="demo-payment"><b>↗</b><div><strong>Stripe Checkout</strong><span>生产环境会调用 /api/create-checkout-session。后端必须检查 application 状态是 payment_open。</span><button class="button secondary" data-toast="Stripe Checkout 会在连接真实 invoice 后启用">前往 Stripe</button></div></div>`;
     }
-    return `<div class="demo-payment"><b>ⓩ</b><div><strong>QuickPay / Zelle 手动付款</strong><span>收款人：${__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].zelleRecipientName} · ${__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].zelleRecipientEmail}。Memo 请写：${invoiceId} · ${usd(total)}。管理员确认到账后报名完成。</span></div></div>`;
+    return `<div class="quickpay-box">
+    <div><strong>QuickPay / Zelle</strong><span>请按以下信息付款，学校确认到账后报名完成。</span></div>
+    <div class="quickpay-grid">
+      <div><small>收款人</small><b>${__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].zelleRecipientName}</b></div>
+      <div><small>收款账号</small><b>${__TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].zelleRecipientEmail}</b></div>
+      <div><small>付款金额</small><b>${usd(total)}</b></div>
+      <div><small>Memo</small><b>${invoiceId}</b></div>
+    </div>
+    <p class="tiny">付款后请保留银行 reference / confirmation。管理员会在财务页手动确认收款。</p>
+  </div>`;
 }
 function modalBind(course) {
     const modal = $('#modal');
@@ -2205,6 +2558,17 @@ function modalBind(course) {
     $('#course-form')?.addEventListener('submit', handleCourseSubmit);
     $('#teacher-form')?.addEventListener('submit', handleTeacherSubmit);
     $('#student-form')?.addEventListener('submit', handleStudentSubmit);
+    $$('[data-payment-plan]').forEach((button)=>button.onclick = ()=>{
+            $('#modal')?.remove();
+            updateApplication(`openpay:${button.dataset.paymentPlan}`);
+        });
+    $$('[data-invoice-confirm]').forEach((button)=>button.onclick = ()=>{
+            const invoice = S.invoices.find((item)=>item.id === button.dataset.invoiceConfirm);
+            if (!invoice) return toast('找不到这张 invoice');
+            $('#modal')?.remove();
+            document.body.insertAdjacentHTML('beforeend', paymentConfirmModal(invoice));
+            modalBind();
+        });
     if (!course) return;
     let step = 1;
     const initialStudent = S.students.find((student)=>student.id === S.applicationStudentId && !hasActiveCourseApplication(student.id, course.id)) || S.students.find((student)=>!hasActiveCourseApplication(student.id, course.id));
@@ -2212,6 +2576,7 @@ function modalBind(course) {
         student: {},
         selectedStudentId: initialStudent?.id || '',
         courseLevel: '',
+        paymentPreference: '一次性付清',
         note: '',
         busService: false,
         includeBookFee: Boolean(course.bookFee)
@@ -2254,15 +2619,20 @@ function modalBind(course) {
                 return;
             }
             const bookChoice = course.bookFee ? `<label class="check-row"><input id="book" type="checkbox" checked><div><strong>需要教材</strong><span>${usd(course.bookFee)} · 确认后计入账单</span></div></label>` : '';
-            $('#flow').innerHTML = `<h3>申请信息</h3>${draft.courseLevel ? `<div class="order-box"><div><span>课程级别</span><b>${draft.courseLevel}</b></div></div>` : ''}${bookChoice}<label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="过敏、注意事项、学习背景或需要学校了解的信息...">${draft.student.allergies ? `过敏 / 注意事项：${draft.student.allergies}` : ''}</textarea>`;
+            const priceInfo = courseAllowsMonthly(course) ? `<div><span>学费</span><b>${usd(course.price)} / month</b></div><div><span>整学期估算</span><b>${usd(courseSemesterTuition(course, months))}</b></div>` : `<div><span>学费</span><b>${usd(course.price)} / semester</b></div>`;
+            const preferenceOptions = courseAllowsMonthly(course) ? '<option value="一次性付清">一次性付清</option><option value="按月支付">按月支付</option>' : '<option value="一次性付清">一次性付清</option>';
+            $('#flow').innerHTML = `<h3>申请信息</h3><div class="order-box">${draft.courseLevel ? `<div><span>课程级别</span><b>${draft.courseLevel}</b></div>` : ''}${priceInfo}</div>${bookChoice}<label class="field-label">付款偏好</label><select class="field-input" id="payment-preference" required>${preferenceOptions}</select><label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="过敏、注意事项、学习背景或需要学校了解的信息...">${draft.student.allergies ? `过敏 / 注意事项：${draft.student.allergies}` : ''}</textarea>`;
         } else if (step === 3) {
             draft.busService = false;
             draft.includeBookFee = $('#book')?.checked || false;
+            draft.paymentPreference = $('#payment-preference')?.value || '一次性付清';
             draft.note = [
                 `课程级别：${draft.courseLevel || 'N/A'}`,
+                `付款偏好：${draft.paymentPreference}`,
                 $('#parent-note')?.value.trim() || '家长已提交申请，等待学校确认。'
             ].filter(Boolean).join('\n');
-            $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div>${draft.courseLevel ? `<div><span>课程级别</span><b>${draft.courseLevel}</b></div>` : ''}<div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`;
+            const confirmPrice = courseAllowsMonthly(course) ? `${usd(course.price)} / month；一次性付清会按 ${months} 个月计算` : `${usd(course.price)} / semester`;
+            $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div>${draft.courseLevel ? `<div><span>课程级别</span><b>${draft.courseLevel}</b></div>` : ''}<div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div><div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`;
             $('#next').textContent = '提交申请';
         } else {
             try {
@@ -2296,6 +2666,7 @@ function modalBind(course) {
                         ],
                         status: 'submitted',
                         notes: draft.note,
+                        paymentPreference: draft.paymentPreference,
                         paymentOpen: false,
                         createdAt: '刚刚'
                     });
@@ -2323,18 +2694,27 @@ async function updateApplication(payload) {
     const app = S.applications.find((item)=>item.id === id);
     if (!app) return;
     const statusByAction = {
+        submit: 'submitted',
         review: 'under_review',
         accept: 'accepted',
         waitlist: 'waitlisted',
         decline: 'declined',
         openpay: 'payment_open',
-        confirm: 'enrolled',
+        confirm: 'payment_open',
+        finalize: 'enrolled',
         withdraw: 'withdrawn'
     };
     const nextStatus = statusByAction[action];
     if (!nextStatus) return;
     if (action === 'openpay' && !paymentPlan) {
         document.body.insertAdjacentHTML('beforeend', paymentPlanModal(id));
+        modalBind();
+        return;
+    }
+    if (action === 'confirm') {
+        const invoice = invoiceForApplication(app);
+        if (!invoice) return toast('请先生成 invoice');
+        document.body.insertAdjacentHTML('beforeend', paymentConfirmModal(invoice));
         modalBind();
         return;
     }
@@ -2349,6 +2729,10 @@ async function updateApplication(payload) {
                 await (0, __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$supabaseClient$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["confirmManualPaymentForApplication"])({
                     applicationId: id,
                     provider: __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$config$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["config"].paymentMode === 'stripe' ? 'stripe' : 'quickpay'
+                });
+            } else if (action === 'finalize') {
+                await (0, __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$supabaseClient$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["finalizeEnrollmentForApplication"])({
+                    applicationId: id
                 });
             } else {
                 await (0, __TURBOPACK__imported__module__$5b$project$5d2f$src$2f$supabaseClient$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["updateApplicationStatus"])({
@@ -2367,6 +2751,11 @@ async function updateApplication(payload) {
     if (action === 'review') {
         app.status = 'under_review';
         app.notes = '学校正在审核申请。';
+    }
+    if (action === 'submit') {
+        app.status = 'submitted';
+        app.paymentOpen = false;
+        app.notes = '申请已退回待审核队列。';
     }
     if (action === 'accept') {
         app.status = 'accepted';
@@ -2388,13 +2777,17 @@ async function updateApplication(payload) {
     if (action === 'openpay') {
         app.status = 'payment_open';
         app.paymentOpen = true;
-        const plan = paymentPlan === 'monthly' ? 'monthly' : 'semester';
+        const plan = paymentPlan === 'monthly' && applicationAllowsMonthly(app) ? 'monthly' : 'semester';
+        const months1 = applicationBillingMonths(app);
+        app.paymentPlan = plan;
         const total = app.courseIds.reduce((sum, courseId)=>{
             const course = courseById(courseId);
-            const tuition = plan === 'monthly' ? (course?.price || 0) / 4.5 : course?.price || 0;
+            const tuition = plan === 'monthly' && courseAllowsMonthly(course) ? courseMonthlyTuition(course) : courseSemesterTuition(course, months1);
             const bookFee = plan === 'semester' ? course?.bookFee || 0 : 0;
             return sum + tuition + bookFee;
         }, plan === 'semester' ? 50 : 0);
+        const transport = activeTransportForStudent(app.studentId);
+        const transportTotal = transport ? transportAmountForSchool(transport.schoolName, plan) : 0;
         S.invoices.unshift({
             id: `INV-2026-${Math.floor(Math.random() * 9000 + 1000)}`,
             applicationId: app.id,
@@ -2402,7 +2795,7 @@ async function updateApplication(payload) {
             student: app.student,
             item: plan === 'monthly' ? 'Monthly invoice（课程 + 接送）' : 'Full semester invoice（课程 + 接送 + 一次性费用）',
             method: payLabel(),
-            total,
+            total: total + transportTotal,
             paid: 0,
             status: 'unpaid',
             due: 'Sep 25, 2026'
@@ -2410,16 +2803,39 @@ async function updateApplication(payload) {
         app.notes = '付款已开放，家长端可见账单。';
     }
     if (action === 'confirm') {
-        app.status = 'enrolled';
         const invoice = S.invoices.find((item)=>item.applicationId === app.id);
         if (invoice) {
             invoice.paid = invoice.total;
             invoice.status = 'paid';
         }
+        app.notes = '财务已确认收款，等待学校最终确认入班。';
+    }
+    if (action === 'finalize') {
+        if (!invoicePaidForApplication(app)) {
+            toast('Invoice 尚未付清，不能确认入班');
+            return;
+        }
+        app.status = 'enrolled';
         app.courseIds.forEach((courseId)=>{
             if (!S.enrolled.includes(courseId)) S.enrolled.push(courseId);
+            const course = courseById(courseId);
+            if (!S.enrollments.some((enrollment)=>enrollment.applicationId === app.id && enrollment.courseId === courseId)) {
+                S.enrollments.push({
+                    id: `enr-${Math.floor(Math.random() * 9000 + 1000)}`,
+                    applicationId: app.id,
+                    student: app.student,
+                    grade: app.grade,
+                    courseId,
+                    termId: app.termId,
+                    courseTitle: courseDisplayTitle(course),
+                    teacherName: course?.teacher || 'TBD',
+                    school: S.students.find((student)=>student.id === app.studentId)?.school || '',
+                    allergies: S.students.find((student)=>student.id === app.studentId)?.allergies || '无',
+                    status: 'active'
+                });
+            }
         });
-        app.notes = '已确认收款，报名完成。';
+        app.notes = '学校已确认入班，报名完成。';
     }
     render();
     toast('申请状态已更新');
@@ -2501,6 +2917,8 @@ __turbopack_context__.s([
     ()=>ensureCurrentUserProfile,
     "ensureParentProfile",
     ()=>ensureParentProfile,
+    "finalizeEnrollmentForApplication",
+    ()=>finalizeEnrollmentForApplication,
     "getAuthState",
     ()=>getAuthState,
     "getSupabase",
@@ -2554,7 +2972,7 @@ async function loadPortalData() {
     const supabase = await getSupabase();
     if (!supabase) return null;
     const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }, { data: portalMessages }] = await Promise.all([
-        supabase.from('courses').select('*, terms(name, season, year)').order('created_at'),
+        supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
         supabase.from('teachers').select('*').order('full_name'),
         supabase.from('terms').select('*').order('starts_on', {
             ascending: false
@@ -2679,6 +3097,13 @@ async function saveCourse(course) {
         error: null
     };
     if (teacher.error) throw teacher.error;
+    if (course.termBillingMonths) {
+        const { error: termUpdateError } = await supabase.from('terms').update({
+            billing_months: Number(course.termBillingMonths || 4.5),
+            updated_at: new Date().toISOString()
+        }).eq('id', termId);
+        if (termUpdateError) throw termUpdateError;
+    }
     const payload = {
         term_id: termId,
         title: course.title,
@@ -2739,7 +3164,7 @@ async function openPaymentForApplication({ applicationId, paymentPlan = 'semeste
     const periodKey = plan === 'monthly' ? `${new Date().toISOString().slice(0, 7)}:month-1` : 'full-semester';
     const { data: existingInvoice, error: existingInvoiceError } = await supabase.from('invoices').select('id, invoice_items(id)').eq('application_id', applicationId).eq('invoice_type', plan).eq('period_key', periodKey).maybeSingle();
     if (existingInvoiceError) throw existingInvoiceError;
-    const { data: application, error: applicationError } = await supabase.from('applications').select('id, parent_id, student_id, term_id, status, application_course_choices(include_book_fee, courses(id, title, tuition_cents, book_fee_cents))').eq('id', applicationId).single();
+    const { data: application, error: applicationError } = await supabase.from('applications').select('id, parent_id, student_id, term_id, status, terms(billing_months), application_course_choices(include_book_fee, courses(id, title, category, tuition_cents, book_fee_cents))').eq('id', applicationId).single();
     if (applicationError) throw applicationError;
     if (![
         'accepted',
@@ -2748,14 +3173,25 @@ async function openPaymentForApplication({ applicationId, paymentPlan = 'semeste
     ].includes(application.status)) {
         throw new Error('只有已录取的申请可以开放付款');
     }
+    const { data: transportRequests, error: transportError } = await supabase.from('transport_requests').select('school_name, schedule_note, status').eq('student_id', application.student_id).in('status', [
+        'approved',
+        'active'
+    ]);
+    if (transportError) throw transportError;
     const courseChoices = application.application_course_choices || [];
+    const billingMonths = Number(application.terms?.billing_months || SEMESTER_MONTHS);
+    const monthlyAllowed = courseChoices.some((choice)=>choice.courses?.category === '中文') || Boolean(transportRequests?.[0]);
+    if (plan === 'monthly' && !monthlyAllowed) {
+        throw new Error('这个申请不支持月付：只有中文课或接送服务可以按月付款');
+    }
     const items = courseChoices.flatMap((choice)=>{
         const course = choice.courses || {};
         const rows = [];
         if (course.tuition_cents) {
-            const amount = plan === 'monthly' ? Math.round(course.tuition_cents / SEMESTER_MONTHS) : course.tuition_cents;
+            const monthlyCourse = course.category === '中文';
+            const amount = monthlyCourse && plan === 'semester' ? Math.round(course.tuition_cents * billingMonths) : course.tuition_cents;
             rows.push({
-                description: `${course.title || 'Course'} ${plan === 'monthly' ? 'monthly tuition' : 'semester tuition'}`,
+                description: `${course.title || 'Course'} ${plan === 'monthly' && monthlyCourse ? 'monthly tuition' : 'semester tuition'}`,
                 amount_cents: amount
             });
         }
@@ -2773,11 +3209,6 @@ async function openPaymentForApplication({ applicationId, paymentPlan = 'semeste
             amount_cents: REGISTRATION_FEE_CENTS
         });
     }
-    const { data: transportRequests, error: transportError } = await supabase.from('transport_requests').select('school_name, schedule_note, status').eq('student_id', application.student_id).in('status', [
-        'approved',
-        'active'
-    ]);
-    if (transportError) throw transportError;
     const transportItem = transportInvoiceItem(transportRequests?.[0], plan);
     if (transportItem) items.push(transportItem);
     const totalCents = items.reduce((sum, item)=>sum + item.amount_cents, 0);
@@ -2818,35 +3249,46 @@ async function openPaymentForApplication({ applicationId, paymentPlan = 'semeste
     });
     return invoice;
 }
-async function confirmManualPaymentForApplication({ applicationId, provider = 'quickpay' }) {
+async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = 'Admin manual confirmation', reference = '' }) {
     const supabase = await getSupabase();
     const now = new Date().toISOString();
-    const { data: invoice, error: invoiceError } = await supabase.from('invoices').select('id, total_cents, paid_cents, status').eq('application_id', applicationId).single();
+    let invoiceQuery = supabase.from('invoices').select('id, application_id, total_cents, paid_cents, status');
+    invoiceQuery = invoiceId ? invoiceQuery.eq('id', invoiceId) : invoiceQuery.eq('application_id', applicationId);
+    const { data: invoice, error: invoiceError } = await invoiceQuery.single();
     if (invoiceError) throw invoiceError;
-    if (invoice.status === 'paid') {
-        await updateApplicationStatus({
-            applicationId,
-            status: 'enrolled'
-        });
-        return invoice;
-    }
+    if (invoice.status === 'paid') return invoice;
     const amountDue = Math.max(0, (invoice.total_cents || 0) - (invoice.paid_cents || 0));
     if (amountDue <= 0) throw new Error('账单没有待确认金额');
+    const paymentAmount = Math.min(Number(amountCents || amountDue), amountDue);
+    if (paymentAmount <= 0) throw new Error('请输入有效收款金额');
+    const nextPaidCents = Math.min((invoice.paid_cents || 0) + paymentAmount, invoice.total_cents || 0);
+    const nextStatus = nextPaidCents >= (invoice.total_cents || 0) ? 'paid' : 'partial';
     const { error: paymentError } = await supabase.from('payments').insert({
         invoice_id: invoice.id,
         provider,
-        amount_cents: amountDue,
-        note: 'Admin manual confirmation',
-        reference: `manual-${invoice.id}-${Date.now()}`,
+        amount_cents: paymentAmount,
+        note,
+        reference: reference || `manual-${invoice.id}-${Date.now()}`,
         received_at: now
     });
     if (paymentError) throw paymentError;
     const { error: invoiceUpdateError } = await supabase.from('invoices').update({
-        paid_cents: invoice.total_cents,
-        status: 'paid',
+        paid_cents: nextPaidCents,
+        status: nextStatus,
         updated_at: now
     }).eq('id', invoice.id);
     if (invoiceUpdateError) throw invoiceUpdateError;
+    return invoice;
+}
+async function finalizeEnrollmentForApplication({ applicationId }) {
+    const supabase = await getSupabase();
+    const { data: invoice, error: invoiceError } = await supabase.from('invoices').select('id, total_cents, paid_cents, status').eq('application_id', applicationId).order('created_at', {
+        ascending: false
+    }).limit(1).single();
+    if (invoiceError) throw invoiceError;
+    if (invoice.status !== 'paid' && (invoice.paid_cents || 0) < (invoice.total_cents || 0)) {
+        throw new Error('Invoice 尚未付清，不能确认入班');
+    }
     const { data: application, error: applicationError } = await supabase.from('applications').select('id, student_id, term_id, application_course_choices(course_id, include_book_fee)').eq('id', applicationId).single();
     if (applicationError) throw applicationError;
     const enrollmentRows = (application.application_course_choices || []).map((choice)=>({
@@ -2868,7 +3310,10 @@ async function confirmManualPaymentForApplication({ applicationId, provider = 'q
         applicationId,
         status: 'enrolled'
     });
-    return invoice;
+    return {
+        applicationId,
+        invoiceId: invoice.id
+    };
 }
 async function insertInvoiceItems(supabase, invoiceId, items) {
     const { error } = await supabase.from('invoice_items').insert(items.map((item)=>({

@@ -27,6 +27,8 @@ create type invoice_status as enum ('draft', 'unpaid', 'partial', 'paid', 'void'
 create type invoice_category as enum ('course', 'bus', 'registration_fee', 'deposit', 'manual');
 create type invoice_type as enum ('semester', 'monthly', 'one_time');
 create type payment_provider as enum ('quickpay', 'zelle', 'stripe', 'manual');
+create type payment_import_provider as enum ('boa_email', 'gmail', 'outlook', 'manual_email', 'csv');
+create type payment_import_status as enum ('new', 'matched', 'confirmed', 'ignored', 'duplicate');
 create type teacher_post_type as enum ('homework', 'media', 'text_update');
 
 create table public.profiles (
@@ -48,6 +50,7 @@ create table public.terms (
   ends_on date not null,
   application_open boolean not null default true,
   payment_open boolean not null default false,
+  billing_months numeric(4,2) not null default 4.50,
   penalty_cents integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -228,23 +231,39 @@ create table public.payments (
 
 create table public.payment_imports (
   id uuid primary key default gen_random_uuid(),
-  provider payment_provider not null default 'quickpay',
-  external_message_id text unique,
+  provider payment_import_provider not null default 'boa_email',
+  payment_provider payment_provider not null default 'zelle',
+  external_message_id text,
+  source_hash text not null,
   email_date timestamptz,
-  subject text not null default '',
-  snippet text not null default '',
+  received_at timestamptz,
+  raw_subject text not null default '',
+  raw_excerpt text not null default '',
+  raw_body_hash text not null default '',
   amount_cents integer not null default 0,
-  payer_name text not null default '',
-  memo text not null default '',
+  sender_name text not null default '',
+  sender_email text not null default '',
+  memo_text text not null default '',
+  parsed_payload jsonb not null default '{}'::jsonb,
   suggested_parent_id uuid references public.profiles(id) on delete set null,
   suggested_student_id uuid references public.students(id) on delete set null,
+  matched_invoice_id uuid references public.invoices(id) on delete set null,
+  confidence_score numeric(5,2) not null default 0,
   suggested_allocations jsonb not null default '[]'::jsonb,
-  status text not null default 'pending',
+  status payment_import_status not null default 'new',
   review_note text not null default '',
   confirmed_at timestamptz,
+  confirmed_payment_id uuid references public.payments(id) on delete set null,
+  ignored_at timestamptz,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  unique(source_hash),
+  unique(provider, external_message_id)
 );
+
+create index payment_imports_status_created_idx on public.payment_imports(status, created_at desc);
+create index payment_imports_matched_invoice_idx on public.payment_imports(matched_invoice_id);
+create index payment_imports_sender_amount_idx on public.payment_imports(sender_name, amount_cents);
 
 create table public.family_deposits (
   id uuid primary key default gen_random_uuid(),
@@ -443,6 +462,9 @@ for update using (id = auth.uid()) with check (id = auth.uid());
 
 create policy "terms readable by signed-in users" on public.terms
 for select using (auth.uid() is not null);
+
+create policy "admins manage terms" on public.terms
+for all using (public.is_admin()) with check (public.is_admin());
 
 create policy "students visible to owner staff" on public.students
 for select using (parent_id = auth.uid() or public.is_teacher_or_admin());

@@ -7,6 +7,7 @@ A responsive, installable web-app prototype for 拾光中文学校 / Glimmer Gro
 - Parent dashboard, course browsing, application submission and review status
 - Admin review workflow: start review, accept, waitlist, decline, withdraw
 - Payment opens only after acceptance; no payment link is shown during initial registration/application
+- Chinese classes and approved transport may use monthly billing; all other courses are charged full-semester
 - Morning Star-inspired billing model: invoices, payments, reminders, deposits, payment imports
 - QuickPay/Zelle manual confirmation path, with optional Stripe Checkout route
 - Invoice history with printable/PDF-friendly invoice
@@ -43,6 +44,8 @@ This repo is still frontend-first, but it now includes the production integratio
 
 For the first live school version, set `PAYMENT_MODE=zelle`. That keeps costs low: the system generates invoices and payment instructions, then an admin manually confirms received Zelle/QuickPay payments.
 
+Admins set the full-semester tuition when creating courses. Each term has `billing_months`, used to split Chinese tuition into monthly invoices; non-Chinese courses remain full-semester even when a family also has a monthly Chinese or transport invoice.
+
 The intended admissions flow is:
 
 ```text
@@ -53,10 +56,11 @@ Parent registers
   -> Only accepted applications can open payment
   -> Invoice created
   -> QuickPay/Zelle manual confirmation or Stripe Checkout
-  -> Enrollment confirmed
+  -> Invoice marked paid in billing
+  -> Admin finalizes enrollment
 ```
 
-The important security rule is enforced in both UI design and API shape: payment should only be created when the application status is `payment_open`, `invoiced`, `paid`, or `enrolled`.
+The important security rule is enforced in both UI design and API shape: payment should only be created when the application status is `payment_open`, `invoiced`, `paid`, or `enrolled`. Payment confirmation updates invoices and payments only; enrollment is a separate admin action.
 
 When you are ready for card payments, set `PAYMENT_MODE=stripe`, add the Stripe keys in Vercel, and configure the webhook URL:
 

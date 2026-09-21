@@ -18,7 +18,7 @@ export async function loadPortalData() {
   if (!supabase) return null
 
   const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }, { data: portalMessages }] = await Promise.all([
-    supabase.from('courses').select('*, terms(name, season, year)').order('created_at'),
+    supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
     supabase.from('profiles').select('id, role, full_name, phone'),
@@ -158,6 +158,17 @@ export async function saveCourse(course) {
     : { data: null, error: null }
   if (teacher.error) throw teacher.error
 
+  if (course.termBillingMonths) {
+    const { error: termUpdateError } = await supabase
+      .from('terms')
+      .update({
+        billing_months: Number(course.termBillingMonths || 4.5),
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', termId)
+    if (termUpdateError) throw termUpdateError
+  }
+
   const payload = {
     term_id: termId,
     title: course.title,
@@ -226,7 +237,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
 
   const { data: application, error: applicationError } = await supabase
     .from('applications')
-    .select('id, parent_id, student_id, term_id, status, application_course_choices(include_book_fee, courses(id, title, tuition_cents, book_fee_cents))')
+    .select('id, parent_id, student_id, term_id, status, terms(billing_months), application_course_choices(include_book_fee, courses(id, title, category, tuition_cents, book_fee_cents))')
     .eq('id', applicationId)
     .single()
   if (applicationError) throw applicationError
@@ -234,13 +245,28 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
     throw new Error('只有已录取的申请可以开放付款')
   }
 
+  const { data: transportRequests, error: transportError } = await supabase
+    .from('transport_requests')
+    .select('school_name, schedule_note, status')
+    .eq('student_id', application.student_id)
+    .in('status', ['approved', 'active'])
+  if (transportError) throw transportError
+
   const courseChoices = application.application_course_choices || []
+  const billingMonths = Number(application.terms?.billing_months || SEMESTER_MONTHS)
+  const monthlyAllowed = courseChoices.some((choice) => choice.courses?.category === '中文') || Boolean(transportRequests?.[0])
+  if (plan === 'monthly' && !monthlyAllowed) {
+    throw new Error('这个申请不支持月付：只有中文课或接送服务可以按月付款')
+  }
   const items = courseChoices.flatMap((choice) => {
     const course = choice.courses || {}
     const rows = []
     if (course.tuition_cents) {
-      const amount = plan === 'monthly' ? Math.round(course.tuition_cents / SEMESTER_MONTHS) : course.tuition_cents
-      rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' ? 'monthly tuition' : 'semester tuition'}`, amount_cents: amount })
+      const monthlyCourse = course.category === '中文'
+      const amount = monthlyCourse && plan === 'semester'
+        ? Math.round(course.tuition_cents * billingMonths)
+        : course.tuition_cents
+      rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' && monthlyCourse ? 'monthly tuition' : 'semester tuition'}`, amount_cents: amount })
     }
     if (plan === 'semester' && choice.include_book_fee && course.book_fee_cents) {
       rows.push({ description: `${course.title || 'Course'} book fee`, amount_cents: course.book_fee_cents })
@@ -251,12 +277,6 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
     items.push({ description: 'Registration fee', amount_cents: REGISTRATION_FEE_CENTS })
   }
 
-  const { data: transportRequests, error: transportError } = await supabase
-    .from('transport_requests')
-    .select('school_name, schedule_note, status')
-    .eq('student_id', application.student_id)
-    .in('status', ['approved', 'active'])
-  if (transportError) throw transportError
   const transportItem = transportInvoiceItem(transportRequests?.[0], plan)
   if (transportItem) items.push(transportItem)
 
@@ -301,43 +321,64 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
   return invoice
 }
 
-export async function confirmManualPaymentForApplication({ applicationId, provider = 'quickpay' }) {
+export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = 'Admin manual confirmation', reference = '' }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()
+
+  let invoiceQuery = supabase
+    .from('invoices')
+    .select('id, application_id, total_cents, paid_cents, status')
+  invoiceQuery = invoiceId ? invoiceQuery.eq('id', invoiceId) : invoiceQuery.eq('application_id', applicationId)
+  const { data: invoice, error: invoiceError } = await invoiceQuery.single()
+  if (invoiceError) throw invoiceError
+  if (invoice.status === 'paid') return invoice
+
+  const amountDue = Math.max(0, (invoice.total_cents || 0) - (invoice.paid_cents || 0))
+  if (amountDue <= 0) throw new Error('账单没有待确认金额')
+  const paymentAmount = Math.min(Number(amountCents || amountDue), amountDue)
+  if (paymentAmount <= 0) throw new Error('请输入有效收款金额')
+  const nextPaidCents = Math.min((invoice.paid_cents || 0) + paymentAmount, invoice.total_cents || 0)
+  const nextStatus = nextPaidCents >= (invoice.total_cents || 0) ? 'paid' : 'partial'
+
+  const { error: paymentError } = await supabase.from('payments').insert({
+    invoice_id: invoice.id,
+    provider,
+    amount_cents: paymentAmount,
+    note,
+    reference: reference || `manual-${invoice.id}-${Date.now()}`,
+    received_at: now
+  })
+  if (paymentError) throw paymentError
+
+  const { data: updatedInvoice, error: invoiceUpdateError } = await supabase
+    .from('invoices')
+    .update({
+      paid_cents: nextPaidCents,
+      status: nextStatus,
+      updated_at: now
+    })
+    .eq('id', invoice.id)
+    .select('id, application_id, total_cents, paid_cents, status')
+    .single()
+  if (invoiceUpdateError) throw invoiceUpdateError
+
+  return updatedInvoice
+}
+
+export async function finalizeEnrollmentForApplication({ applicationId }) {
+  const supabase = await getSupabase()
 
   const { data: invoice, error: invoiceError } = await supabase
     .from('invoices')
     .select('id, total_cents, paid_cents, status')
     .eq('application_id', applicationId)
+    .order('created_at', { ascending: false })
+    .limit(1)
     .single()
   if (invoiceError) throw invoiceError
-  if (invoice.status === 'paid') {
-    await updateApplicationStatus({ applicationId, status: 'enrolled' })
-    return invoice
+  if (invoice.status !== 'paid' && (invoice.paid_cents || 0) < (invoice.total_cents || 0)) {
+    throw new Error('Invoice 尚未付清，不能确认入班')
   }
-
-  const amountDue = Math.max(0, (invoice.total_cents || 0) - (invoice.paid_cents || 0))
-  if (amountDue <= 0) throw new Error('账单没有待确认金额')
-
-  const { error: paymentError } = await supabase.from('payments').insert({
-    invoice_id: invoice.id,
-    provider,
-    amount_cents: amountDue,
-    note: 'Admin manual confirmation',
-    reference: `manual-${invoice.id}-${Date.now()}`,
-    received_at: now
-  })
-  if (paymentError) throw paymentError
-
-  const { error: invoiceUpdateError } = await supabase
-    .from('invoices')
-    .update({
-      paid_cents: invoice.total_cents,
-      status: 'paid',
-      updated_at: now
-    })
-    .eq('id', invoice.id)
-  if (invoiceUpdateError) throw invoiceUpdateError
 
   const { data: application, error: applicationError } = await supabase
     .from('applications')
@@ -362,7 +403,7 @@ export async function confirmManualPaymentForApplication({ applicationId, provid
   }
 
   await updateApplicationStatus({ applicationId, status: 'enrolled' })
-  return invoice
+  return { applicationId, invoiceId: invoice.id }
 }
 
 async function insertInvoiceItems(supabase, invoiceId, items) {

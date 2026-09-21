@@ -64,7 +64,7 @@ begin
     capacity,
     status
   )
-  select fall_term_id, '马立平中文 · 一年级', '中文', '申老师', '周一、周三', '16:00', '17:00', 'Glimmer Grove Campus', '识字、阅读、故事表达与文化活动。', 42000, 8000, 'semester', 12, 'open'
+  select fall_term_id, '马立平中文 · 一年级', '中文', '申老师', '周一、周三', '16:00', '17:00', 'Glimmer Grove Campus', '识字、阅读、故事表达与文化活动。', 42000, 8000, 'monthly', 12, 'open'
   where not exists (select 1 from public.courses where term_id = fall_term_id and title = '马立平中文 · 一年级');
 
   insert into public.courses (

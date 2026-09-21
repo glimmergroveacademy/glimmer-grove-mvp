@@ -1978,6 +1978,33 @@ td {
   margin-top: 12px;
 }
 
+.button.warning {
+  color: #74551d;
+  background: #f7df9b;
+}
+
+.button.warning:hover {
+  background: #edcd75;
+}
+
+.button.rust {
+  background: var(--rust);
+  color: #fff;
+}
+
+.button.rust:hover {
+  background: #a95d40;
+}
+
+.button.danger {
+  color: #fff;
+  background: #243a34;
+}
+
+.button.danger:hover {
+  background: #111d19;
+}
+
 .application-flow {
   gap: 10px;
   display: grid;
@@ -2223,6 +2250,171 @@ td {
   margin-top: 3px;
   font-size: 10px;
   display: block;
+}
+
+.quickpay-box {
+  color: var(--green);
+  background: #eef5f1;
+  border: 1px solid #cfe0d8;
+  border-radius: 12px;
+  margin: 18px 0;
+  padding: 16px;
+}
+
+.quickpay-box strong, .quickpay-box span, .quickpay-box small, .quickpay-box b {
+  display: block;
+}
+
+.quickpay-box span {
+  color: #5e756d;
+  margin-top: 3px;
+  font-size: 12px;
+}
+
+.quickpay-grid {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-top: 14px;
+  display: grid;
+}
+
+.quickpay-grid div {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.quickpay-grid small {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  margin-bottom: 4px;
+  font-size: 9px;
+}
+
+.quickpay-grid b {
+  word-break: break-word;
+  font-size: 13px;
+}
+
+.billing-reminder {
+  background: #fffaf0;
+  border-color: #ead79d;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  margin: 18px 0 20px;
+  display: flex;
+}
+
+.billing-reminder strong {
+  color: var(--green);
+  font-size: 22px;
+  display: block;
+}
+
+.billing-reminder p {
+  color: #8a6a25;
+  margin: 5px 0 0;
+  font-size: 13px;
+}
+
+@media (max-width: 650px) {
+  .billing-reminder {
+    display: block;
+  }
+
+  .billing-reminder .button {
+    margin-top: 12px;
+  }
+}
+
+.homework-update {
+  background: #f7fbf8;
+  border-color: #d8e4dd;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 18px;
+  display: flex;
+}
+
+.homework-update strong {
+  color: var(--green);
+  font-size: 22px;
+  display: block;
+}
+
+.homework-update p {
+  color: #5c7169;
+  margin: 6px 0 2px;
+  font-size: 13px;
+}
+
+.homework-update small {
+  color: #8a6a25;
+  font-size: 12px;
+  display: block;
+}
+
+@media (max-width: 650px) {
+  .homework-update {
+    display: block;
+  }
+
+  .homework-update .button {
+    margin-top: 12px;
+  }
+}
+
+.homework-list {
+  gap: 12px;
+  margin-bottom: 22px;
+  display: grid;
+}
+
+.homework-item {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 14px;
+  grid-template-columns: 56px 1fr auto;
+  align-items: center;
+  gap: 13px;
+  padding: 14px;
+  display: grid;
+}
+
+.homework-item strong, .homework-item span {
+  display: block;
+}
+
+.homework-item strong {
+  color: var(--green);
+  font-size: 15px;
+}
+
+.homework-item span {
+  color: #8a6a25;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.homework-item p {
+  color: var(--muted);
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 650px) {
+  .homework-item {
+    grid-template-columns: 48px 1fr;
+  }
+
+  .homework-item .button {
+    grid-column: 1 / -1;
+  }
 }
 
 /*# sourceMappingURL=src_styles_0irm2rj.css.map*/

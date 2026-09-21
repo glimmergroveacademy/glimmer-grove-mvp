@@ -8,7 +8,8 @@
     "dev:parent": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
     "dev:admin": "NEXT_PUBLIC_DEFAULT_ROLE=admin NEXT_PUBLIC_DEFAULT_PAGE=admin next dev -p 4174",
     "build": "next build",
-    "start": "next start -p 4173"
+    "start": "next start -p 4173",
+    "parse:boa": "node scripts/parse-boa-email.mjs samples/boa-email.txt"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",
