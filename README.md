@@ -75,8 +75,10 @@ https://your-vercel-domain.vercel.app/api/stripe-webhook
 3. Create a private Storage bucket for class media and homework files.
 4. Copy `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` into Vercel.
 5. Copy `SUPABASE_SERVICE_ROLE_KEY` into Vercel only as a server-side secret.
-6. Create the first admin user in Supabase Auth, then update `public.profiles.role` to `admin`.
-7. Keep `PAYMENT_MODE=zelle` until Stripe is configured and tested.
+6. Set `NEXT_PUBLIC_SITE_URL=https://glimmer-grove-mvp.vercel.app` in Vercel.
+7. In Supabase Auth URL Configuration, set Site URL to `https://glimmer-grove-mvp.vercel.app` and add `https://glimmer-grove-mvp.vercel.app/reset-password` to Redirect URLs.
+8. Create the first admin user in Supabase Auth, then update `public.profiles.role` to `admin`.
+9. Keep `PAYMENT_MODE=zelle` until Stripe is configured and tested.
 
 ## Production integration boundary
 

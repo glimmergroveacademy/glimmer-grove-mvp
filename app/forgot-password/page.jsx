@@ -10,6 +10,11 @@ function getSupabase() {
   )
 }
 
+function resetRedirectUrl() {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || window.location.origin
+  return `${siteUrl.replace(/\/$/, '')}/reset-password`
+}
+
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
   const [status, setStatus] = useState('')
@@ -38,7 +43,7 @@ export default function ForgotPasswordPage() {
     setLoading(true)
     setStatus('')
     const { error } = await getSupabase().auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password`
+      redirectTo: resetRedirectUrl()
     })
     setLoading(false)
     if (!error) startCooldown(60 * 60)

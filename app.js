@@ -91,7 +91,7 @@ const S = {
 
 const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
-  parent: [['home', '⌂', '首页'], ['children', '孩', '孩子'], ['my-applications', '审', '申请'], ['courses', '册', '课程'], ['gallery', '作', '作业'], ['transport', '车', '接送'], ['messages', '◌', '消息'], ['billing', '＄', '账单']],
+  parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['gallery', '✎', '作业'], ['transport', '🚗', '接送'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息']],
   admin: [['admin', '▦', '总览'], ['applications', '审', '申请'], ['transport', '车', '接送'], ['courses', '册', '课程'], ['teachers', '师', '老师'], ['enrollments', '人', '报名'], ['billing', '＄', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
@@ -480,12 +480,16 @@ function loadingScreen() {
 
 function authScreen() {
   const isSignup = S.authMode === 'signup'
+  const emailConfirmNotice = isSignup && isProductionConnected
+    ? `<div class="auth-notice"><strong>注册后请先确认邮箱</strong><span>提交注册后，我们会发送确认邮件。请到邮箱点击确认链接，然后再回到这里登录。没有看到邮件时，请检查 Spam / Junk 文件夹。</span></div>`
+    : ''
   return `<div class="auth-shell">
     <div class="auth-card">
       ${brand()}
       <span class="eyebrow">PARENT PORTAL</span>
       <h1>${isSignup ? '家长注册' : '家长登录'}</h1>
-      <p>${isSignup ? '创建家长账号后即可提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
+      <p>${isSignup ? '创建家长账号后，需要先完成邮箱确认，才可以登录并提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
+      ${emailConfirmNotice}
       <form id="auth-form" class="auth-form">
         ${isSignup ? '<div class="form-grid"><label>Parent first name<input id="auth-first-name" required autocomplete="given-name" placeholder="First name"></label><label>Parent last name<input id="auth-last-name" required autocomplete="family-name" placeholder="Last name"></label></div><label>电话<input id="auth-phone" autocomplete="tel" placeholder="Phone"></label>' : ''}
         <label>Email<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
@@ -494,7 +498,7 @@ function authScreen() {
       </form>
       <button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>
       ${!isSignup ? '<a class="text-button auth-toggle" href="/forgot-password">忘记密码？</a>' : ''}
-      <p class="tiny">${isProductionConnected ? '如果 Supabase 开启了 email confirmation，注册后需要先点邮件里的确认链接再登录。' : '本地 demo 会创建临时家长账号，方便你完整测试注册到申请流程。'}</p>
+      <p class="tiny">${isProductionConnected ? '如果没有收到确认邮件，请检查垃圾邮件文件夹，或稍后重新注册/联系学校。' : '本地 demo 会创建临时家长账号，方便你完整测试注册到申请流程。'}</p>
     </div>
   </div>`
 }
@@ -1983,7 +1987,7 @@ async function handleAuthSubmit(event) {
       S.loading = false
       S.authMode = 'login'
       render()
-      toast('注册成功，请先检查邮箱完成确认后再登录')
+      toast('注册成功。请打开邮箱点击确认链接，然后再登录')
       return
     }
     const profile = await ensureCurrentUserProfile(S.user)
