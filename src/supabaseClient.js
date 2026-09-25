@@ -138,6 +138,29 @@ export async function saveTeacher({ fullName, email, active = true }) {
   return data
 }
 
+export async function saveTerm(term) {
+  const supabase = await getSupabase()
+  const payload = {
+    name: term.name,
+    year: Number(term.year),
+    season: term.season,
+    status: term.status || 'active',
+    starts_on: term.startsOn,
+    ends_on: term.endsOn,
+    application_open: Boolean(term.applicationOpen),
+    payment_open: Boolean(term.paymentOpen),
+    billing_months: Number(term.billingMonths || 4.5),
+    penalty_cents: Math.round(Number(term.penalty || 0) * 100),
+    updated_at: new Date().toISOString()
+  }
+  const query = term.id
+    ? supabase.from('terms').update(payload).eq('id', term.id)
+    : supabase.from('terms').insert(payload)
+  const { data, error } = await query.select('*').single()
+  if (error) throw error
+  return data
+}
+
 export async function saveCourse(course) {
   const supabase = await getSupabase()
   let termId = course.termId
