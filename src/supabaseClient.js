@@ -243,6 +243,21 @@ export async function updateApplicationStatus({ applicationId, status }) {
   return data
 }
 
+export async function updateApplicationAdminNotes({ applicationId, adminNotes }) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase
+    .from('applications')
+    .update({
+      admin_notes: adminNotes || '',
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', applicationId)
+    .select('id, admin_notes')
+    .single()
+  if (error) throw error
+  return data
+}
+
 export async function openPaymentForApplication({ applicationId, paymentPlan = 'semester' }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()

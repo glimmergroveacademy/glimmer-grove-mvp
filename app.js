@@ -17,6 +17,7 @@ import {
   sendPortalMessage,
   submitParentApplication,
   updateTransportRequestStatus,
+  updateApplicationAdminNotes,
   updateApplicationStatus
 } from './src/supabaseClient.js'
 
@@ -44,6 +45,7 @@ const S = {
   page: initialPage,
   thread: '',
   termFilter: 'all',
+  adminChildKey: '',
   applicationStudentId: '',
   transportStudentId: '',
   authMode: 'login',
@@ -678,6 +680,7 @@ function mapRemoteApplication(app) {
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
     status: app.status,
     notes: app.parent_notes || app.admin_notes || '申请已提交，等待学校审核。',
+    adminNotes: app.admin_notes || '',
     paymentPreference: applicationPaymentPreference({ notes: app.parent_notes || app.admin_notes || '' }),
     paymentPlan: app.payment_plan || '',
     paymentOpen: ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status),
@@ -1257,11 +1260,37 @@ function adminChildApplicationGroups() {
 
 function adminChildApplicationQueue(groups = adminChildApplicationGroups()) {
   if (!groups.length) return '<p class="muted">暂无课程或接送申请。</p>'
+  if (!groups.some((group) => group.key === S.adminChildKey)) S.adminChildKey = groups[0]?.key || ''
+  const selectedGroup = groups.find((group) => group.key === S.adminChildKey)
+  const rows = groups.map(adminChildSummaryRow).join('')
+  return `<div class="admin-child-compact-list">${rows}</div>${selectedGroup ? adminChildDetailPanel(selectedGroup) : ''}`
+}
+
+function adminChildSummaryRow(group) {
+  const invoices = uniqueInvoicesForChild(group)
+  const openItems = group.apps.filter((app) => ['submitted', 'under_review', 'accepted', 'waitlisted', 'payment_open'].includes(app.status)).length + group.transports.filter((request) => ['pending', 'approved', 'active'].includes(request.status)).length
+  const paid = invoices.filter((invoice) => invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0)).length
+  const due = invoices.reduce((sum, invoice) => sum + Math.max(0, (invoice.total || 0) - (invoice.paid || 0)), 0)
+  const statusText = group.apps.length
+    ? [...new Set(group.apps.map((app) => adminStatusLabel(app)[0]))].join(' / ')
+    : group.transports.length ? '接送申请' : '无申请'
+  return `<button class="admin-child-row ${S.adminChildKey === group.key ? 'active' : ''}" data-admin-child="${group.key}">
+    <span><strong>${group.student}</strong><small>${group.parent} · ${group.grade || '年级待填'} · ${group.school || '学校待填'}</small></span>
+    <span><b>${group.apps.length}</b><small>课程</small></span>
+    <span><b>${group.transports.length}</b><small>接送</small></span>
+    <span><b>${openItems}</b><small>待处理</small></span>
+    <span><b>${paid}/${invoices.length}</b><small>账单已付</small></span>
+    <span><b>${usd(due)}</b><small>余额</small></span>
+    <span class="status pending">${statusText}</span>
+    <i>${S.adminChildKey === group.key ? '正在处理' : '处理 ›'}</i>
+  </button>`
+}
+
+function adminChildDetailPanel(group) {
   const billingGroups = combinedBillingGroups()
-  return `<div class="admin-child-list">${groups.map((group) => {
-    const draftInvoices = billingGroups.filter((item) => item.studentId === group.studentId || (!item.studentId && item.student === group.student))
-    const invoices = uniqueInvoicesForChild(group)
-    return `<article class="admin-child-card">
+  const draftInvoices = billingGroups.filter((item) => item.studentId === group.studentId || (!item.studentId && item.student === group.student))
+  const invoices = uniqueInvoicesForChild(group)
+  return `<article class="admin-child-card admin-child-detail">
       <div class="admin-child-head">
         <div><h3>${group.student}</h3><p>${group.parent} · ${group.grade || '年级待填'} · ${group.school || '学校待填'}</p></div>
         <span class="pill">${group.apps.length} 课程 · ${group.transports.length} 接送</span>
@@ -1275,13 +1304,12 @@ function adminChildApplicationQueue(groups = adminChildApplicationGroups()) {
         <div class="admin-actions">${draftInvoices.map((invoiceGroup) => `<button class="button primary compact-action" data-combined-invoice="${invoiceGroup.key}">生成${invoiceGroup.plan === 'monthly' ? '月度' : '整学期'}合并账单</button>`).join('')}</div>
       </div>
     </article>`
-  }).join('')}</div>`
 }
 
 function adminChildCourseItem(app) {
   const [label, labelClass] = adminStatusLabel(app)
   const coursesText = app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、') || '课程待定'
-  return `<div class="admin-child-item"><div><b>${coursesText}</b><span>${app.id} · ${applicationPaymentPreference(app) || '未选择付款偏好'} · <i class="status ${labelClass}">${label}</i></span></div>${adminActions(app)}</div>`
+  return `<div class="admin-child-item admin-child-item-notes"><div><b>${coursesText}</b><span>${app.id} · ${applicationPaymentPreference(app) || '未选择付款偏好'} · <i class="status ${labelClass}">${label}</i></span><label class="admin-note-field">Admin note<textarea data-admin-note="${app.id}" placeholder="记录面试、缴费、沟通、特殊情况...">${app.adminNotes || ''}</textarea></label></div><div class="admin-child-actions">${adminActions(app)}<button class="button secondary compact-action" data-save-admin-note="${app.id}">保存备注</button></div></div>`
 }
 
 function adminChildTransportItem(request) {
@@ -1793,12 +1821,17 @@ function bind() {
     modalBind()
   })
   $$('[data-combined-invoice]').forEach((button) => button.onclick = () => createCombinedInvoice(button.dataset.combinedInvoice))
+  $$('[data-admin-child]').forEach((button) => button.onclick = () => {
+    S.adminChildKey = button.dataset.adminChild
+    render()
+  })
   $$('[data-pay]').forEach((button) => button.onclick = () => {
     const invoice = S.invoices.find((item) => item.id === button.dataset.pay)
     document.body.insertAdjacentHTML('beforeend', invoiceModal(invoice))
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
+  $$('[data-save-admin-note]').forEach((button) => button.onclick = () => saveAdminNote(button.dataset.saveAdminNote))
   $$('[data-invoice-confirm]').forEach((button) => button.onclick = () => {
     const invoice = S.invoices.find((item) => item.id === button.dataset.invoiceConfirm)
     if (!invoice) return toast('找不到这张 invoice')
@@ -2785,6 +2818,28 @@ async function updateApplication(payload) {
   toast('申请状态已更新')
 }
 
+async function saveAdminNote(applicationId) {
+  const app = S.applications.find((item) => item.id === applicationId)
+  const input = $(`[data-admin-note="${applicationId}"]`)
+  if (!app || !input) return
+  const adminNotes = input.value.trim()
+  if (isProductionConnected) {
+    try {
+      await updateApplicationAdminNotes({ applicationId, adminNotes })
+      await refreshRemoteData()
+      render()
+      toast('Admin note 已保存')
+    } catch (error) {
+      toast(error.message || 'Admin note 保存失败')
+    }
+    return
+  }
+  app.adminNotes = adminNotes
+  saveDemoState()
+  render()
+  toast('Admin note 已保存')
+}
+
 async function updateTransportRequest(payload) {
   const [id, status] = payload.split(':')
   const request = S.transportRequests.find((item) => item.id === id)
@@ -2815,6 +2870,26 @@ window.addEventListener('storage', (event) => {
   } catch {
     toast('本地 demo 数据同步失败，请刷新页面')
   }
+})
+
+let remoteRefreshInFlight = false
+async function refreshRemoteDataInPlace() {
+  if (!isProductionConnected || !S.user || remoteRefreshInFlight) return
+  if ($('#modal') || document.activeElement?.matches?.('input, textarea, select')) return
+  remoteRefreshInFlight = true
+  try {
+    await refreshRemoteData()
+    render()
+  } catch {
+    toast('最新数据同步失败，请刷新页面')
+  } finally {
+    remoteRefreshInFlight = false
+  }
+}
+
+window.addEventListener('focus', refreshRemoteDataInPlace)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshRemoteDataInPlace()
 })
 
 async function init() {
