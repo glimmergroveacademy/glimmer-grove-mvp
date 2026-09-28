@@ -108,20 +108,6 @@ export async function saveStudentProfile({ student }) {
   return data
 }
 
-export async function deleteStudentProfile({ studentId }) {
-  const supabase = await getSupabase()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('请先登录家长账号')
-
-  const { error } = await supabase
-    .from('students')
-    .delete()
-    .eq('id', studentId)
-    .eq('parent_id', user.id)
-  if (error) throw error
-  return { studentId }
-}
-
 export async function updateTransportRequestStatus({ requestId, status }) {
   const supabase = await getSupabase()
   const { data, error } = await supabase

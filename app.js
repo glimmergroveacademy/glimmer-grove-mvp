@@ -3,7 +3,6 @@ import {
   ensureCurrentUserProfile,
   getAuthState,
   loadPortalData,
-  deleteStudentProfile,
   saveCourse,
   saveStudentProfile,
   saveTeacher,
@@ -263,6 +262,7 @@ const courseAllowsMonthly = (course) => course?.cat === '中文'
 const courseBillingUnit = (course) => courseAllowsMonthly(course) ? ' / month' : ' / semester'
 const courseSemesterTuition = (course, months = course?.billingMonths || 4.5) => courseAllowsMonthly(course) ? (course?.price || 0) * months : (course?.price || 0)
 const courseMonthlyTuition = (course) => courseAllowsMonthly(course) ? (course?.price || 0) : (course?.price || 0)
+const courseStatus = (course = {}) => String(course.status || 'open').toLowerCase()
 const activeTransportForStudent = (studentId) => S.transportRequests.find((request) => request.studentId === studentId && ['approved', 'active'].includes(request.status))
 const transportAmountForSchool = (schoolName, plan) => {
   const note = transportPriceForSchool(schoolName)
@@ -419,9 +419,9 @@ const parentNextAction = (app) => {
   return '下一步：等待学校通知'
 }
 const hasActiveCourseApplication = (studentId, courseId) => parentApplications().some((app) => app.studentId === studentId && app.courseIds.includes(courseId) && app.status !== 'declined')
-const activeApplicationForStudentTerm = (studentId, termId = availableTerms()[0]?.id) => S.applications.find((app) => (
+const activeApplicationForStudentTerm = (studentId, termId = activeTerm()?.id) => S.applications.find((app) => (
   app.studentId === studentId
-  && (app.termId || availableTerms()[0]?.id) === termId
+  && (app.termId || activeTerm()?.id) === termId
   && !['withdrawn', 'declined', 'enrolled'].includes(app.status)
 ))
 const parentProgress = (app) => {
@@ -538,6 +538,7 @@ const classMessageSenderName = () => S.role === 'teacher' ? currentTeacher()?.fu
 const termMatches = (item) => S.termFilter === 'all' || !item.termId || item.termId === S.termFilter
 const filteredApplications = () => S.applications.filter(termMatches)
 const availableTerms = () => S.terms.length ? S.terms : [{ id: 'demo-fall-2026', name: '2026 秋季学期' }]
+const activeTerm = () => availableTerms().find((term) => (term.status || 'active') === 'active') || availableTerms()[0]
 const termSelector = () => {
   if (S.role !== 'admin') return ''
   const terms = availableTerms()
@@ -667,7 +668,7 @@ function mapRemoteCourse(course) {
     startsAt: course.starts_at?.slice(0, 5) || '',
     endsAt: course.ends_at?.slice(0, 5) || '',
     location: course.location || '',
-    status: course.status || 'open',
+    status: courseStatus(course),
     capacity: course.capacity || 12,
     time: time || '时间待定',
     term,
@@ -927,7 +928,6 @@ function childrenPage() {
         <button class="button secondary" data-child-edit="${student.id}">编辑档案</button>
         <button class="button primary" data-child-course="${student.id}">添加课程</button>
         <button class="button secondary" data-child-transport="${student.id}">申请接送</button>
-        ${appCount || transportCount ? '<button class="button secondary" data-toast="这个孩子已有申请或接送记录，不能直接删除。请联系学校处理。">不能删除</button>' : `<button class="button danger" data-child-delete="${student.id}">删除孩子</button>`}
       </div>
     </article>`
   }).join('')
@@ -939,13 +939,17 @@ function childrenPage() {
 }
 
 function coursesPage() {
-  const visibleCourses = courses.filter((course) => course.cat !== '课后班' && (S.role === 'admin' || course.status !== 'closed'))
+  const currentTerm = activeTerm()
+  const visibleCourses = courses.filter((course) => (
+    course.cat !== '课后班'
+    && (S.role === 'admin' || (courseStatus(course) === 'open' && (!course.termId || course.termId === currentTerm?.id)))
+  ))
   const filterNames = ['全部', '中文', '数学', '美术', '舞蹈', '阅读', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
     ${termSelector()}
     ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
     <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
-    ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>` : '<section class="card"><p class="muted">暂无课程。请管理员先手动新增课程。</p></section>'}`
+    ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>` : `<section class="card"><p class="muted">${S.role === 'admin' ? '暂无课程。请管理员先手动新增课程。' : '当前学期暂无开放报名课程。'}</p></section>`}`
 }
 
 function courseEnrollmentSummary(courseList) {
@@ -964,7 +968,7 @@ function courseEnrollmentSummary(courseList) {
 }
 
 function courseCard(course) {
-  const open = course.status !== 'closed'
+  const open = courseStatus(course) === 'open'
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
   const billingNote = courseAllowsMonthly(course)
@@ -1563,7 +1567,7 @@ function courseModal(course = {}) {
       <div class="form-grid"><label>学期<select class="field-input" id="course-term">${termOptions}</select></label><label>本学期月数<input class="field-input" id="term-billing-months" type="number" min="1" max="12" step="0.5" value="${billingMonths}"></label></div>
       <label>星期<input class="field-input" id="course-weekday" value="${course.weekday || ''}" placeholder="周六"></label>
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
-      <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${course.status !== 'closed' ? 'selected' : ''}>open</option><option value="closed" ${course.status === 'closed' ? 'selected' : ''}>closed</option></select></label></div>
+      <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>open</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>closed</option></select></label></div>
       <div class="form-grid"><label>学费（中文为月费，其他为整学期）<input class="field-input" id="course-tuition" type="number" min="0" step="1" value="${course.price || 0}"></label><label>书本费<input class="field-input" id="course-book-fee" type="number" min="0" step="1" value="${course.bookFee || 0}"></label></div>
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
       <label>课程介绍<textarea id="course-description" class="demo-textarea" placeholder="课程简介...">${course.desc || ''}</textarea></label>
@@ -1788,7 +1792,6 @@ function bind() {
     document.body.insertAdjacentHTML('beforeend', studentModal(student))
     modalBind()
   })
-  $$('[data-child-delete]').forEach((button) => button.onclick = () => deleteChildProfile(button.dataset.childDelete))
   $$('[data-child-course]').forEach((button) => button.onclick = () => {
     S.applicationStudentId = button.dataset.childCourse
     S.page = 'courses'
@@ -2222,7 +2225,7 @@ async function setActiveTerm(termId) {
 async function toggleCourseRegistration(courseId) {
   const course = courseById(courseId)
   if (!course) return
-  const nextStatus = course.status === 'closed' ? 'open' : 'closed'
+  const nextStatus = courseStatus(course) === 'open' ? 'closed' : 'open'
   try {
     if (isProductionConnected) {
       await saveCourse({ ...course, category: course.cat, tuition: course.price, status: nextStatus })
@@ -2457,36 +2460,6 @@ async function handleStudentSubmit(event) {
   }
 }
 
-async function deleteChildProfile(studentId) {
-  const student = S.students.find((item) => item.id === studentId)
-  if (!student) return
-  const appCount = S.applications.filter((app) => app.studentId === studentId).length
-  const transportCount = S.transportRequests.filter((request) => request.studentId === studentId).length
-  const enrollmentCount = S.enrollments.filter((enrollment) => enrollment.studentId === studentId || enrollment.student === student.name).length
-  if (appCount || transportCount || enrollmentCount) {
-    toast('这个孩子已有申请、接送或报名记录，不能直接删除。请联系学校处理。')
-    return
-  }
-  if (!window.confirm(`确认删除 ${student.name} 的孩子档案吗？这个操作不能撤销。`)) return
-
-  if (isProductionConnected) {
-    try {
-      await deleteStudentProfile({ studentId })
-      await refreshRemoteData()
-      render()
-      toast('孩子档案已删除')
-    } catch (error) {
-      toast(error.message || '删除失败。请确认 Supabase RLS 允许家长删除自己的孩子档案。')
-    }
-    return
-  }
-
-  S.students = S.students.filter((item) => item.id !== studentId)
-  saveDemoState()
-  render()
-  toast('孩子档案已删除')
-}
-
 function transportPriceForSchool(schoolName) {
   return transportSchools.find(([school]) => school === schoolName)?.[1] || '请联系学校确认价格'
 }
@@ -2698,7 +2671,7 @@ function modalBind(course) {
           })
           await refreshRemoteData()
         } else {
-          const termId = availableTerms()[0]?.id
+          const termId = activeTerm()?.id
           const existingApp = activeApplicationForStudentTerm(draft.student.id, termId)
           if (existingApp) {
             if (!existingApp.courseIds.includes(course.id)) existingApp.courseIds.push(course.id)
