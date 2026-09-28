@@ -8,6 +8,7 @@ import {
   saveTeacher,
   saveTerm,
   signInParent,
+  signInWithGoogle,
   signOutParent,
   signUpParent,
   confirmManualPaymentForApplication,
@@ -313,17 +314,49 @@ const nextMonthLabel = () => {
   date.setMonth(date.getMonth() + 1)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')} 月度提醒`
 }
-const estimatedMonthlyAmount = (app) => {
-  const invoice = invoiceForApplication(app)
-  if (invoice?.item?.toLowerCase().includes('monthly')) return invoice.total || 0
-  return app.courseIds.reduce((sum, courseId) => {
+const currentMonthKey = () => new Date().toISOString().slice(0, 7)
+const currentMonthLabel = () => `${currentMonthKey()} 本月账单`
+const invoicePeriodKey = (invoice) => invoice?.periodKey || invoice?.period_key || ''
+const invoiceType = (invoice) => invoice?.invoiceType || invoice?.invoice_type || ''
+const isMonthlyInvoiceForCurrentMonth = (invoice) => (
+  invoice
+  && (invoiceType(invoice) === 'monthly' || String(invoice.item || '').toLowerCase().includes('monthly'))
+  && (invoicePeriodKey(invoice).startsWith(currentMonthKey()) || invoicePeriodKey(invoice) === 'month-1')
+)
+const monthlyRecurringAmount = (app) => {
+  const courseTotal = app.courseIds.reduce((sum, courseId) => {
     const course = courseById(courseId)
-    return sum + courseMonthlyTuition(course)
+    return sum + (courseAllowsMonthly(course) ? courseMonthlyTuition(course) : 0)
   }, 0)
+  const transport = activeTransportForStudent(app.studentId)
+  return courseTotal + (transport ? transportAmountForSchool(transport.schoolName, 'monthly') : 0)
+}
+const estimatedMonthlyAmount = (app) => {
+  const invoice = S.invoices.find((item) => (
+    (item.applicationId === app?.id || item.applicationIds?.includes(app?.id))
+    && isMonthlyInvoiceForCurrentMonth(item)
+  ))
+  if (invoice?.item?.toLowerCase().includes('monthly')) return invoice.total || 0
+  return monthlyRecurringAmount(app)
 }
 const parentEstimatedNextMonthDue = () => parentApplications()
   .filter((app) => ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status) && inferredPaymentPlan(app) === 'monthly')
   .reduce((sum, app) => sum + estimatedMonthlyAmount(app), 0)
+const parentMonthlyBillingRows = () => parentApplications()
+  .filter((app) => ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status) && inferredPaymentPlan(app) === 'monthly')
+  .map((app) => {
+    const invoice = S.invoices.find((item) => (
+      (item.applicationId === app.id || item.applicationIds?.includes(app.id))
+      && isMonthlyInvoiceForCurrentMonth(item)
+    ))
+    const recurring = monthlyRecurringAmount(app)
+    const balance = invoice ? Math.max(0, (invoice.total || 0) - (invoice.paid || 0)) : recurring
+    const paid = invoice && (invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0))
+    const label = paid ? '本月已付' : invoice ? '本月待付' : '本月暂无新账单'
+    const klass = paid ? 'paid' : invoice ? 'pending' : 'pending'
+    const detail = invoice ? `${invoice.id} · ${invoicePeriodLabel(invoice)}` : '学校生成月度账单后会显示付款入口'
+    return `<div class="monthly-billing-row"><div><strong>${app.student}</strong><span>${detail}</span></div><div><b>${usd(balance)}</b><i class="status ${klass}">${label}</i></div></div>`
+  })
 const appReadyForBilling = (app) => ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app)
 const transportReadyForBilling = (request) => ['pending', 'approved', 'active'].includes(request.status) && !transportInvoiceForRequest(request)
 const preferredBillingPlan = (app) => applicationPaymentPreference(app) === '按月支付' && applicationAllowsMonthly(app) ? 'monthly' : 'semester'
@@ -361,12 +394,14 @@ const combinedBillingGroups = () => {
 }
 const billingReminderCard = () => {
   const amount = parentEstimatedNextMonthDue()
+  const rows = parentMonthlyBillingRows()
   return `<section class="billing-reminder card">
     <div>
       <span class="eyebrow">${nextMonthLabel()}</span>
       <strong>Estimated amount due next month ${usd(amount)}</strong>
       <p>预计月费 ${usd(amount)} · 正式金额以月度账单为准</p>
     </div>
+    ${rows.length ? `<div class="monthly-billing-list"><span>${currentMonthLabel()}</span>${rows.join('')}</div>` : ''}
     <button class="button secondary" data-page="billing">查看账单</button>
   </section>`
 }
@@ -622,6 +657,8 @@ function authScreen() {
         <label>Password<input id="auth-password" required type="password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" minlength="6" placeholder="至少 6 位"></label>
         <button class="button primary wide" type="submit">${isSignup ? '注册' : '登录'}</button>
       </form>
+      <div class="auth-divider"><span>or</span></div>
+      <button class="button secondary wide google-auth" data-google-auth type="button"><b>G</b>${isSignup ? '用 Google 注册' : '用 Google 登录'}</button>
       <button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>
       ${!isSignup ? '<a class="text-button auth-toggle" href="/forgot-password">忘记密码？</a>' : ''}
       <p class="tiny">${isProductionConnected ? '如果没有收到确认邮件，请检查垃圾邮件文件夹，或稍后重新注册/联系学校。' : '本地 demo 会创建临时家长账号，方便你完整测试注册到申请流程。'}</p>
@@ -722,7 +759,9 @@ function mapRemoteInvoice(invoice) {
     total: (invoice.total_cents || 0) / 100,
     paid: (invoice.paid_cents || 0) / 100,
     status: invoice.status,
-    due: invoice.due_on || ''
+    due: invoice.due_on || '',
+    invoiceType: invoice.invoice_type || '',
+    periodKey: invoice.period_key || ''
   }
 }
 
@@ -941,6 +980,9 @@ function childrenPage() {
 
 function coursesPage() {
   const currentTerm = activeTerm()
+  if (S.role === 'admin' && currentTerm?.id && (S.termFilter === 'all' || !availableTerms().some((term) => term.id === S.termFilter))) {
+    S.termFilter = currentTerm.id
+  }
   const visibleCourses = courses.filter((course) => (
     course.cat !== '课后班'
     && (S.role === 'admin'
@@ -1720,6 +1762,7 @@ function bind() {
     render()
   })
   $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
+  $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
   $('[data-sign-out]')?.addEventListener('click', handleSignOut)
   $$('[data-page]').forEach((button) => button.onclick = () => { S.page = button.dataset.page; render() })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
@@ -2530,6 +2573,22 @@ async function handleAuthSubmit(event) {
     S.loading = false
     render()
     toast(error.message || '登录失败')
+  }
+}
+
+async function handleGoogleAuth() {
+  if (!isProductionConnected) {
+    toast('Google 登录需要连接 Supabase 后在线上测试')
+    return
+  }
+  try {
+    S.loading = true
+    render()
+    await signInWithGoogle()
+  } catch (error) {
+    S.loading = false
+    render()
+    toast(error.message || 'Google 登录失败')
   }
 }
 

@@ -541,6 +541,18 @@ export async function signUpParent({ email, password, fullName, phone }) {
   return data
 }
 
+export async function signInWithGoogle() {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: window.location.origin
+    }
+  })
+  if (error) throw error
+  return data
+}
+
 export async function sendPasswordReset(email) {
   const supabase = await getSupabase()
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || window.location.origin

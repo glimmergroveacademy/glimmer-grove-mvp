@@ -5,7 +5,7 @@ export const config = {
   defaultRole: window.GLIMMER_ENV?.DEFAULT_ROLE || 'parent',
   defaultPage: window.GLIMMER_ENV?.DEFAULT_PAGE || '',
   zelleRecipientName: window.GLIMMER_ENV?.ZELLE_RECIPIENT_NAME || 'Glimmer Grove Academy',
-  zelleRecipientEmail: window.GLIMMER_ENV?.ZELLE_RECIPIENT_EMAIL || 'payments@example.com'
+  zelleRecipientEmail: window.GLIMMER_ENV?.ZELLE_RECIPIENT_EMAIL || 'glimmergroveacademy@gmail.com'
 }
 
 export const isProductionConnected = Boolean(config.supabaseUrl && config.supabaseAnonKey)
