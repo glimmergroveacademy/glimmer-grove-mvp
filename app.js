@@ -943,7 +943,9 @@ function coursesPage() {
   const currentTerm = activeTerm()
   const visibleCourses = courses.filter((course) => (
     course.cat !== '课后班'
-    && (S.role === 'admin' || (courseStatus(course) === 'open' && (!course.termId || course.termId === currentTerm?.id)))
+    && (S.role === 'admin'
+      ? termMatches(course)
+      : (courseStatus(course) === 'open' && (!course.termId || course.termId === currentTerm?.id)))
   ))
   const filterNames = ['全部', '中文', '数学', '美术', '舞蹈', '阅读', 'Camp']
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
