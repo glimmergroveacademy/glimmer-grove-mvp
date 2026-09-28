@@ -21,17 +21,17 @@ export async function loadPortalData() {
     supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
-    supabase.from('profiles').select('id, role, full_name, phone'),
+    supabase.from('profiles').select('id, role, full_name, email, phone'),
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
-      .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
+    .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, email, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
       .order('created_at', { ascending: false }),
     supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false }),
     supabase.from('payments').select('*, invoices(id, application_id, parent_id, students(full_name))').order('received_at', { ascending: false }),
     supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false }),
     supabase.from('transport_requests').select('*, parent:profiles!transport_requests_parent_id_fkey(id, full_name, phone), students(*)').order('created_at', { ascending: false }),
-    supabase.from('portal_messages').select('*, parent:profiles!portal_messages_parent_id_fkey(id, full_name), sender:profiles!portal_messages_sender_id_fkey(id, full_name, role)').order('created_at')
+    supabase.from('portal_messages').select('*, parent:profiles!portal_messages_parent_id_fkey(id, full_name, email), sender:profiles!portal_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
 
   return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], portalMessages: portalMessages || [] }
@@ -108,6 +108,20 @@ export async function saveStudentProfile({ student }) {
   return data
 }
 
+export async function deleteStudentProfile({ studentId }) {
+  const supabase = await getSupabase()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录家长账号')
+
+  const { error } = await supabase
+    .from('students')
+    .delete()
+    .eq('id', studentId)
+    .eq('parent_id', user.id)
+  if (error) throw error
+  return { studentId }
+}
+
 export async function updateTransportRequestStatus({ requestId, status }) {
   const supabase = await getSupabase()
   const { data, error } = await supabase
@@ -152,6 +166,15 @@ export async function saveTerm(term) {
     billing_months: Number(term.billingMonths || 4.5),
     penalty_cents: Math.round(Number(term.penalty || 0) * 100),
     updated_at: new Date().toISOString()
+  }
+  if (payload.status === 'active') {
+    let closeQuery = supabase
+      .from('terms')
+      .update({ status: 'closed', updated_at: payload.updated_at })
+      .eq('status', 'active')
+    if (term.id) closeQuery = closeQuery.neq('id', term.id)
+    const { error: closeError } = await closeQuery
+    if (closeError) throw closeError
   }
   const query = term.id
     ? supabase.from('terms').update(payload).eq('id', term.id)
@@ -561,6 +584,7 @@ export async function ensureParentProfile({ user, fullName, phone }) {
     id: user.id,
     role: 'parent',
     full_name: fullName || fallbackName,
+    email: user.email || '',
     phone: phone || user.user_metadata?.phone || ''
   })
   if (error) throw error

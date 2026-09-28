@@ -35,6 +35,7 @@ create table public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   role app_role not null default 'parent',
   full_name text not null,
+  email text not null default '',
   phone text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -70,6 +71,10 @@ create table public.students (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create unique index terms_only_one_active_idx
+on public.terms ((status))
+where status = 'active';
 
 create table public.teachers (
   id uuid primary key default gen_random_uuid(),
@@ -474,6 +479,23 @@ for insert with check (parent_id = auth.uid());
 
 create policy "parents update own students before enrollment" on public.students
 for update using (parent_id = auth.uid()) with check (parent_id = auth.uid());
+
+create policy "parents delete own students before applications" on public.students
+for delete using (
+  parent_id = auth.uid()
+  and not exists (
+    select 1 from public.applications a
+    where a.student_id = students.id
+  )
+  and not exists (
+    select 1 from public.transport_requests tr
+    where tr.student_id = students.id
+  )
+  and not exists (
+    select 1 from public.enrollments e
+    where e.student_id = students.id
+  )
+);
 
 create policy "teachers visible to signed-in users" on public.teachers
 for select using (auth.uid() is not null);

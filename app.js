@@ -3,6 +3,7 @@ import {
   ensureCurrentUserProfile,
   getAuthState,
   loadPortalData,
+  deleteStudentProfile,
   saveCourse,
   saveStudentProfile,
   saveTeacher,
@@ -475,6 +476,22 @@ const portalMessageBubble = (message) => {
   const side = messageSideFromRole(message.senderRole || (message.senderId === S.user?.id ? S.role : 'parent'))
   return `<div class="message ${side}"><small>${message.senderName} · ${message.timeLabel}</small><p>${message.body}</p></div>`
 }
+const parentConversationTitle = (parentId, fallbackParent = '家长') => {
+  const children = S.students
+    .filter((student) => student.parentId === parentId)
+    .map((student) => student.name)
+    .filter(Boolean)
+  const appChildren = S.applications
+    .filter((app) => app.parentId === parentId)
+    .map((app) => app.student)
+    .filter(Boolean)
+  const childText = [...new Set([...children, ...appChildren])].join(' / ')
+  const profile = S.profiles?.find((item) => item.id === parentId)
+  const relatedApp = S.applications.find((app) => app.parentId === parentId)
+  const usefulFallback = ['家长', 'Parent', ''].includes(fallbackParent || '') ? '' : fallbackParent
+  const parentName = usefulFallback || profile?.full_name || profile?.email || relatedApp?.parent || relatedApp?.parentEmail || '家长'
+  return childText ? `${childText} - ${parentName}` : parentName
+}
 const messageThreads = () => {
   const courseThreads = (S.role === 'admin' ? courses : S.role === 'teacher' ? teacherCourses() : (() => {
     const ids = [...new Set(parentApplications().flatMap((app) => app.courseIds))]
@@ -497,12 +514,12 @@ const messageThreads = () => {
       ...S.messages.filter((message) => String(message[0]).startsWith('admin:')).map((message) => message[0].slice(6))
     ])]
     const adminThreads = parentIds.map((parentId) => {
-      const profile = parentProfiles.find((item) => item.id === parentId)
       const latest = [...S.messages].reverse().find((message) => message[0] === adminMessageThreadId(parentId))
+      const profile = parentProfiles.find((item) => item.id === parentId)
       return {
         id: adminMessageThreadId(parentId),
         type: 'admin',
-        title: profile?.full_name || S.applications.find((app) => app.parentId === parentId)?.parent || '家长',
+        title: parentConversationTitle(parentId, profile?.full_name),
         subtitle: latest?.[3] || '招生办公室对话',
         icon: '招'
       }
@@ -670,9 +687,9 @@ function mapRemoteApplication(app) {
   const parent = app.parent || {}
   return {
     id: app.id,
-    parent: parent.full_name || activeParentName(),
+    parent: parent.full_name || parent.email || activeParentName(),
     parentId: app.parent_id,
-    parentEmail: activeParentEmail(),
+    parentEmail: parent.email || '',
     studentId: app.student_id,
     termId: app.term_id,
     student: student.full_name || 'Student',
@@ -764,9 +781,9 @@ function mapRemotePortalMessage(message) {
   return {
     id: message.id,
     parentId: message.parent_id,
-    parent: parent.full_name || sender.full_name || 'Parent',
+    parent: parent.full_name || parent.email || sender.full_name || sender.email || 'Parent',
     senderId: message.sender_id,
-    senderName: sender.full_name || 'Office',
+    senderName: sender.full_name || sender.email || 'Office',
     senderRole: message.sender_role,
     body: message.body,
     createdAt: message.created_at,
@@ -783,6 +800,7 @@ async function refreshRemoteData() {
   S.profiles = data.profiles || []
   S.students = data.students.map((student) => ({
     id: student.id,
+    parentId: student.parent_id,
     name: student.full_name,
     grade: normalizeGradeLabel(student.grade),
     school: student.elementary_school,
@@ -909,6 +927,7 @@ function childrenPage() {
         <button class="button secondary" data-child-edit="${student.id}">编辑档案</button>
         <button class="button primary" data-child-course="${student.id}">添加课程</button>
         <button class="button secondary" data-child-transport="${student.id}">申请接送</button>
+        ${appCount || transportCount ? '<button class="button secondary" data-toast="这个孩子已有申请或接送记录，不能直接删除。请联系学校处理。">不能删除</button>' : `<button class="button danger" data-child-delete="${student.id}">删除孩子</button>`}
       </div>
     </article>`
   }).join('')
@@ -999,11 +1018,11 @@ function portalMessagesPage() {
   }
   const activeParentId = S.role === 'admin' ? S.thread : S.user?.id
   const msgs = S.portalMessages.filter((message) => message.parentId === activeParentId)
-  const activeParentName = msgs[0]?.parent || '家长'
+  const activeParentName = parentConversationTitle(activeParentId, msgs[0]?.parent || '家长')
   const threads = S.role === 'admin'
     ? parentIds.map((parentId) => {
       const latest = [...S.portalMessages].reverse().find((message) => message.parentId === parentId)
-      return [parentId, latest?.parent || '家长', latest?.body || '点击查看消息']
+      return [parentId, parentConversationTitle(parentId, latest?.parent || '家长'), latest?.body || '点击查看消息']
     })
     : [['office', '招生办公室', '招生沟通']]
   return `${head('MESSAGES', '家校消息', '家长和招生办公室的消息会保存到系统里。')}
@@ -1158,7 +1177,7 @@ function termsPage() {
     `<span class="status ${(term.status || 'active') === 'active' ? 'paid' : 'pending'}">${term.status || 'active'}</span>`,
     term.application_open ?? term.applicationOpen ? '<span class="status paid">Open</span>' : '<span class="status pending">Closed</span>',
     term.payment_open ?? term.paymentOpen ? '<span class="status paid">Open</span>' : '<span class="status pending">Closed</span>',
-    `<button class="button secondary compact-action" data-term-edit="${term.id}">编辑</button>`
+    `<div class="admin-actions"><button class="button secondary compact-action" data-term-edit="${term.id}">编辑</button>${(term.status || 'active') === 'active' ? '<span class="pill">当前</span>' : `<button class="button primary compact-action" data-term-active="${term.id}">设为当前</button>`}</div>`
   ])
   return `${head('TERMS', '学期管理', '先创建学期，再在课程管理里把课程放到对应学期。', '<button class="button primary" data-term-new>＋ 新增学期</button>')}
     <section class="card table-card"><div class="section-title"><div><h2>学期列表</h2><p>${terms.length} 个学期 · billing months 用于中文课整学期金额计算</p></div></div>${table(rows, ['学期', '年份', '季节', '日期', '月数', '状态', '报名', '付款', '操作'])}</section>`
@@ -1769,6 +1788,7 @@ function bind() {
     document.body.insertAdjacentHTML('beforeend', studentModal(student))
     modalBind()
   })
+  $$('[data-child-delete]').forEach((button) => button.onclick = () => deleteChildProfile(button.dataset.childDelete))
   $$('[data-child-course]').forEach((button) => button.onclick = () => {
     S.applicationStudentId = button.dataset.childCourse
     S.page = 'courses'
@@ -1803,6 +1823,7 @@ function bind() {
     document.body.insertAdjacentHTML('beforeend', termModal(term))
     modalBind()
   })
+  $$('[data-term-active]').forEach((button) => button.onclick = () => setActiveTerm(button.dataset.termActive))
   $('#course-form')?.addEventListener('submit', handleCourseSubmit)
   $('#teacher-form')?.addEventListener('submit', handleTeacherSubmit)
   $('#term-form')?.addEventListener('submit', handleTermSubmit)
@@ -2125,6 +2146,13 @@ async function handleTermSubmit(event) {
       await refreshRemoteData()
     } else {
       const existing = S.terms.find((term) => term.id === termPayload.id)
+      if ((termPayload.status || 'active') === 'active') {
+        S.terms.forEach((term) => {
+          if (!existing || term.id !== existing.id) {
+            term.status = 'closed'
+          }
+        })
+      }
       const localTerm = {
         id: existing?.id || `term-${Math.floor(Math.random() * 9000 + 1000)}`,
         name: termPayload.name,
@@ -2154,6 +2182,41 @@ async function handleTermSubmit(event) {
   } catch (error) {
     toast(error.message || '学期保存失败')
   }
+}
+
+async function setActiveTerm(termId) {
+  const term = availableTerms().find((item) => item.id === termId)
+  if (!term) return
+  const payload = {
+    id: term.id,
+    name: term.name || `${term.year} ${term.season}`,
+    year: term.year,
+    season: term.season,
+    startsOn: term.starts_on || term.startsOn,
+    endsOn: term.ends_on || term.endsOn,
+    billingMonths: term.billing_months || term.billingMonths || 4.5,
+    penalty: Number(term.penalty || term.penalty_cents / 100 || 0),
+    status: 'active',
+    applicationOpen: term.application_open ?? term.applicationOpen ?? true,
+    paymentOpen: term.payment_open ?? term.paymentOpen ?? false
+  }
+  if (isProductionConnected) {
+    try {
+      await saveTerm(payload)
+      await refreshRemoteData()
+      render()
+      toast('当前学期已更新')
+    } catch (error) {
+      toast(error.message || '当前学期更新失败')
+    }
+    return
+  }
+  S.terms.forEach((item) => {
+    item.status = item.id === termId ? 'active' : 'closed'
+  })
+  saveDemoState()
+  render()
+  toast('当前学期已更新')
 }
 
 async function toggleCourseRegistration(courseId) {
@@ -2394,6 +2457,36 @@ async function handleStudentSubmit(event) {
   }
 }
 
+async function deleteChildProfile(studentId) {
+  const student = S.students.find((item) => item.id === studentId)
+  if (!student) return
+  const appCount = S.applications.filter((app) => app.studentId === studentId).length
+  const transportCount = S.transportRequests.filter((request) => request.studentId === studentId).length
+  const enrollmentCount = S.enrollments.filter((enrollment) => enrollment.studentId === studentId || enrollment.student === student.name).length
+  if (appCount || transportCount || enrollmentCount) {
+    toast('这个孩子已有申请、接送或报名记录，不能直接删除。请联系学校处理。')
+    return
+  }
+  if (!window.confirm(`确认删除 ${student.name} 的孩子档案吗？这个操作不能撤销。`)) return
+
+  if (isProductionConnected) {
+    try {
+      await deleteStudentProfile({ studentId })
+      await refreshRemoteData()
+      render()
+      toast('孩子档案已删除')
+    } catch (error) {
+      toast(error.message || '删除失败。请确认 Supabase RLS 允许家长删除自己的孩子档案。')
+    }
+    return
+  }
+
+  S.students = S.students.filter((item) => item.id !== studentId)
+  saveDemoState()
+  render()
+  toast('孩子档案已删除')
+}
+
 function transportPriceForSchool(schoolName) {
   return transportSchools.find(([school]) => school === schoolName)?.[1] || '请联系学校确认价格'
 }
@@ -2426,7 +2519,7 @@ async function handleAuthSubmit(event) {
       const demoFullName = fullName || email?.split('@')[0] || 'Demo Parent'
       S.user = createDemoParentUser({ email, fullName: demoFullName, phone })
       const existingProfile = S.profiles.find((profile) => profile.id === S.user.id)
-      const profile = { id: S.user.id, role: 'parent', full_name: demoFullName, phone: phone || '' }
+      const profile = { id: S.user.id, role: 'parent', full_name: demoFullName, email, phone: phone || '' }
       if (existingProfile) Object.assign(existingProfile, profile)
       else S.profiles.push(profile)
       S.role = 'parent'
