@@ -539,6 +539,7 @@ const termMatches = (item) => S.termFilter === 'all' || !item.termId || item.ter
 const filteredApplications = () => S.applications.filter(termMatches)
 const availableTerms = () => S.terms.length ? S.terms : [{ id: 'demo-fall-2026', name: '2026 秋季学期' }]
 const activeTerm = () => availableTerms().find((term) => (term.status || 'active') === 'active') || availableTerms()[0]
+const termDisplayName = (term = activeTerm()) => term?.name || [term?.year, term?.season].filter(Boolean).join(' ') || '当前学期'
 const termSelector = () => {
   if (S.role !== 'admin') return ''
   const terms = availableTerms()
@@ -588,7 +589,7 @@ function shell() {
     <main>
       <header class="topbar">
         <button class="icon-button menu-button" data-menu>☰</button>
-        <div class="top-title"><span>${labels[S.role]}</span><small>2026 秋季学期 · ${modeLabel()}</small></div>
+        <div class="top-title"><span>${labels[S.role]}</span><small>${termDisplayName()} · ${modeLabel()}</small></div>
         <div class="top-actions">
           <button class="icon-button bell">♢<i></i></button><div class="avatar">${initials(activeParentName())}</div>
         </div>
