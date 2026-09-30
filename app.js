@@ -15,6 +15,7 @@ import {
   finalizeEnrollmentForApplication,
   openPaymentForApplication,
   saveTransportRequest,
+  sendCourseMessage,
   sendPortalMessage,
   submitParentApplication,
   updateTransportRequestStatus,
@@ -844,6 +845,29 @@ function mapRemotePortalMessage(message) {
   }
 }
 
+function remotePortalMessageTuple(message) {
+  return [
+    adminMessageThreadId(message.parentId),
+    message.senderName,
+    message.timeLabel,
+    message.body,
+    1,
+    message.senderRole
+  ]
+}
+
+function mapRemoteCourseMessage(message) {
+  const sender = message.sender || {}
+  return [
+    `course:${message.course_id}`,
+    sender.full_name || sender.email || '学校',
+    new Date(message.created_at).toLocaleString(),
+    message.body,
+    1,
+    message.sender_role
+  ]
+}
+
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
   const data = await loadPortalData()
@@ -866,6 +890,10 @@ async function refreshRemoteData() {
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
   S.transportRequests = (data.transportRequests || []).map(mapRemoteTransportRequest)
   S.portalMessages = (data.portalMessages || []).map(mapRemotePortalMessage)
+  S.messages = [
+    ...S.portalMessages.map(remotePortalMessageTuple),
+    ...(data.courseMessages || []).map(mapRemoteCourseMessage)
+  ]
 }
 
 function home() {
@@ -1044,7 +1072,7 @@ function courseCard(course) {
 }
 
 function messagesPage() {
-  if (isProductionConnected && S.role !== 'teacher') return portalMessagesPage()
+  if (isProductionConnected && S.role === 'admin') return portalMessagesPage()
   const threads = messageThreads()
   if (S.role === 'parent' && !threads.length) {
     threads.push({
@@ -1817,9 +1845,13 @@ function bind() {
     const body = input.value.trim()
     if (!body) return
     const activeThreadIsCourse = String(S.thread || '').startsWith('course:')
-    if (isProductionConnected && !activeThreadIsCourse) {
+    if (isProductionConnected) {
       try {
-        await sendPortalMessage({ parentId: S.role === 'admin' ? S.thread : S.user?.id, body })
+        if (activeThreadIsCourse) {
+          await sendCourseMessage({ courseId: S.thread.replace('course:', ''), body })
+        } else {
+          await sendPortalMessage({ parentId: S.role === 'admin' ? S.thread : S.user?.id, body })
+        }
         await refreshRemoteData()
         render()
       } catch (error) {
@@ -1829,7 +1861,6 @@ function bind() {
       if (!S.thread && S.role === 'parent') S.thread = adminMessageThreadId()
       S.messages.push([S.thread, classMessageSenderName(), '刚刚', body, 1, S.role])
       render()
-      if (isProductionConnected && activeThreadIsCourse) toast('课程群消息已显示在当前会话；线上持久保存需要启用 course_messages 表')
     }
   })
   $('#homework-form')?.addEventListener('submit', (event) => {

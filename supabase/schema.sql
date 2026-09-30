@@ -172,6 +172,15 @@ create table public.portal_messages (
   created_at timestamptz not null default now()
 );
 
+create table public.course_messages (
+  id uuid primary key default gen_random_uuid(),
+  course_id uuid not null references public.courses(id) on delete cascade,
+  sender_id uuid not null references public.profiles(id) on delete cascade,
+  sender_role app_role not null,
+  body text not null,
+  created_at timestamptz not null default now()
+);
+
 create table public.enrollments (
   id uuid primary key default gen_random_uuid(),
   application_id uuid references public.applications(id) on delete set null,
@@ -386,6 +395,7 @@ alter table public.application_course_choices enable row level security;
 alter table public.application_notes enable row level security;
 alter table public.transport_requests enable row level security;
 alter table public.portal_messages enable row level security;
+alter table public.course_messages enable row level security;
 alter table public.enrollments enable row level security;
 alter table public.invoices enable row level security;
 alter table public.invoice_items enable row level security;
@@ -558,6 +568,58 @@ for insert with check (
   public.is_admin()
   and sender_id = auth.uid()
   and sender_role = 'admin'
+);
+
+create policy "course messages visible to course families staff" on public.course_messages
+for select using (
+  public.is_admin()
+  or exists (
+    select 1
+    from public.teachers t
+    join public.courses c on c.teacher_id = t.id
+    where c.id = course_messages.course_id
+      and t.profile_id = auth.uid()
+  )
+  or exists (
+    select 1
+    from public.applications a
+    join public.application_course_choices acc on acc.application_id = a.id
+    where acc.course_id = course_messages.course_id
+      and a.parent_id = auth.uid()
+      and a.status in ('accepted', 'payment_open', 'invoiced', 'paid', 'enrolled')
+  )
+  or exists (
+    select 1
+    from public.enrollments e
+    join public.students s on s.id = e.student_id
+    where e.course_id = course_messages.course_id
+      and s.parent_id = auth.uid()
+  )
+);
+
+create policy "course members send course messages" on public.course_messages
+for insert with check (
+  sender_id = auth.uid()
+  and (
+    public.is_admin()
+    or exists (
+      select 1
+      from public.teachers t
+      join public.courses c on c.teacher_id = t.id
+      where c.id = course_messages.course_id
+        and t.profile_id = auth.uid()
+        and sender_role = 'teacher'
+    )
+    or exists (
+      select 1
+      from public.applications a
+      join public.application_course_choices acc on acc.application_id = a.id
+      where acc.course_id = course_messages.course_id
+        and a.parent_id = auth.uid()
+        and a.status in ('accepted', 'payment_open', 'invoiced', 'paid', 'enrolled')
+        and sender_role = 'parent'
+    )
+  )
 );
 
 create policy "enrollments visible to owner staff" on public.enrollments

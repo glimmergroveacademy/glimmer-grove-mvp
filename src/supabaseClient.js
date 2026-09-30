@@ -17,7 +17,7 @@ export async function loadPortalData() {
   const supabase = await getSupabase()
   if (!supabase) return null
 
-  const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }, { data: portalMessages }] = await Promise.all([
+  const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }, { data: portalMessages }, { data: courseMessages }] = await Promise.all([
     supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
@@ -31,10 +31,11 @@ export async function loadPortalData() {
     supabase.from('payments').select('*, invoices(id, application_id, parent_id, students(full_name))').order('received_at', { ascending: false }),
     supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false }),
     supabase.from('transport_requests').select('*, parent:profiles!transport_requests_parent_id_fkey(id, full_name, phone), students(*)').order('created_at', { ascending: false }),
-    supabase.from('portal_messages').select('*, parent:profiles!portal_messages_parent_id_fkey(id, full_name, email), sender:profiles!portal_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
+    supabase.from('portal_messages').select('*, parent:profiles!portal_messages_parent_id_fkey(id, full_name, email), sender:profiles!portal_messages_sender_id_fkey(id, full_name, email, role)').order('created_at'),
+    supabase.from('course_messages').select('*, courses(id, title, category, teacher_id), sender:profiles!course_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
 
-  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], portalMessages: portalMessages || [] }
+  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], portalMessages: portalMessages || [], courseMessages: courseMessages || [] }
 }
 
 export async function sendPortalMessage({ parentId, body }) {
@@ -54,6 +55,33 @@ export async function sendPortalMessage({ parentId, body }) {
     .from('portal_messages')
     .insert({
       parent_id: profile.role === 'admin' ? parentId : user.id,
+      sender_id: user.id,
+      sender_role: profile.role,
+      body
+    })
+    .select('id')
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function sendCourseMessage({ courseId, body }) {
+  const supabase = await getSupabase()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('请先登录账号')
+  if (!courseId) throw new Error('请选择一个课程频道')
+
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single()
+  if (profileError) throw profileError
+
+  const { data, error } = await supabase
+    .from('course_messages')
+    .insert({
+      course_id: courseId,
       sender_id: user.id,
       sender_role: profile.role,
       body
