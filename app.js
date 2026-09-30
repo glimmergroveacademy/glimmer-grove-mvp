@@ -19,7 +19,8 @@ import {
   submitParentApplication,
   updateTransportRequestStatus,
   updateApplicationAdminNotes,
-  updateApplicationStatus
+  updateApplicationStatus,
+  updateInvoiceAdminFields
 } from './src/supabaseClient.js'
 
 let courses = []
@@ -73,6 +74,17 @@ const nav = {
   parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['gallery', '✎', '作业'], ['transport', '🚗', '接送'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息']],
   admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['transport', '🚗', '接送'], ['courses', '📚', '课程'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '报名'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
+}
+const messageBadgeCount = () => {
+  if (S.role === 'teacher') return S.messages.filter((message) => String(message[0]).startsWith('course:')).length
+  if (isProductionConnected) return S.role === 'admin'
+    ? new Set(S.portalMessages.map((message) => message.parentId).filter(Boolean)).size
+    : S.portalMessages.filter((message) => message.senderRole !== S.role).length
+  return S.messages.filter((message) => S.role === 'admin' || message[5] !== S.role).length
+}
+const navMessageBadge = () => {
+  const count = messageBadgeCount()
+  return count ? `<i>${count}</i>` : ''
 }
 
 const applicationLabels = {
@@ -618,7 +630,7 @@ function shell() {
     <aside class="sidebar">
       <div class="sidebar-head">${brand()}</div>
       <div class="env-card"><span>${modeLabel()}</span><strong>${payLabel()}</strong></div>
-      <nav>${nav[S.role].map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span>${item[0] === 'messages' ? '<i>2</i>' : ''}</button>`).join('')}</nav>
+      <nav>${nav[S.role].map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span>${item[0] === 'messages' ? navMessageBadge() : ''}</button>`).join('')}</nav>
       <div class="sidebar-foot"><button data-toast="设置会在后续开放">⚙ 设置</button><button data-sign-out>↪ ${isProductionConnected ? '退出登录' : '退出演示'}</button></div>
     </aside>
     <main>
@@ -1032,7 +1044,7 @@ function courseCard(course) {
 }
 
 function messagesPage() {
-  if (isProductionConnected) return portalMessagesPage()
+  if (isProductionConnected && S.role !== 'teacher') return portalMessagesPage()
   const threads = messageThreads()
   if (S.role === 'parent' && !threads.length) {
     threads.push({
@@ -1048,7 +1060,10 @@ function messagesPage() {
   if (activeThread) S.thread = activeThread.id
   const canSendMessage = Boolean(activeThread) || S.role === 'parent'
   const msgs = activeThread ? S.messages.filter((message) => message[0] === activeThread.id) : []
-  return `${head('MESSAGES', '家校消息', '家长可以联系招生办公室；报名或申请课程后，会出现对应班级消息频道。')}
+  const subtitle = S.role === 'teacher'
+    ? '老师可以按课程给班级发送群消息。'
+    : '家长可以联系招生办公室；报名或申请课程后，会出现对应班级消息频道。'
+  return `${head('MESSAGES', '家校消息', subtitle)}
     <div class="messaging card">
       <aside class="thread-list"><div class="thread-head"><h3>频道</h3></div>${threads.length ? threads.map((thread) => {
         const latest = [...S.messages].reverse().find((message) => message[0] === thread.id)
@@ -1497,6 +1512,9 @@ function adminActions(app) {
   if (app.status === 'waitlisted') {
     controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button warning compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button danger compact-action" data-app-action="${app.id}:withdraw">撤回</button>`)
   }
+  if (app.status === 'withdrawn') {
+    controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:submit">重新加入审核</button>`)
+  }
   if (app.status === 'accepted') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:openpay">开放付款</button>`)
   if (app.status === 'payment_open' && !invoicePaidForApplication(app)) controls.push(`<button class="button rust compact-action" data-app-action="${app.id}:confirm">确认收款</button>`)
   if (app.status !== 'enrolled' && invoicePaidForApplication(app)) controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:finalize">Finalize Enrollment</button>`)
@@ -1672,7 +1690,28 @@ function invoiceModal(invoice) {
   const confirmAction = S.role === 'admin' && invoice.status !== 'paid'
     ? `<button class="button rust" data-invoice-confirm="${invoice.id}">确认收款</button>`
     : ''
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>PERIOD</small><strong>${invoicePeriodLabel(invoice)}</strong><span>Due ${invoice.due}</span></div></div>${table(lineItems, ['Description', 'Qty', 'Amount'])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校通知。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${confirmAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
+  const editAction = S.role === 'admin'
+    ? `<button class="button secondary" data-invoice-edit="${invoice.id}">编辑账单</button>`
+    : ''
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>Invoice</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${invoice.status.toUpperCase()}</span></div></div><div class="invoice-meta"><div><small>BILL TO</small><strong>${invoice.parent}</strong><span>${invoice.student} · Family Account</span></div><div><small>PERIOD</small><strong>${invoicePeriodLabel(invoice)}</strong><span>Due ${invoice.due}</span></div></div>${table(lineItems, ['Description', 'Qty', 'Amount'])}<div class="invoice-total"><span>Total</span><b>${usd(invoice.total)}</b><span>Amount paid</span><b>${usd(invoice.paid)}</b><span>Amount due</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校通知。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>Thank you for learning and growing with us.</p><span>Glimmer Grove Academy · QuickPay/Zelle memo must include invoice id</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${editAction}${confirmAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
+}
+
+function invoiceEditModal(invoice) {
+  const nextMonth = new Date()
+  nextMonth.setMonth(nextMonth.getMonth() + 1)
+  const nextMonthKey = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}`
+  const periodKey = invoicePeriodKey(invoice) || currentMonthKey()
+  const invoiceTypeValue = invoiceType(invoice) || (String(invoice.item || '').toLowerCase().includes('monthly') ? 'monthly' : 'semester')
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">ADMIN BILLING</span><h2>编辑账单</h2></div><button class="icon-button" data-close>×</button></div>
+    <form class="modal-content auth-form" id="invoice-edit-form">
+      <input type="hidden" id="invoice-edit-id" value="${invoice.id}">
+      <div class="order-box"><div><span>家长 / 学生</span><b>${invoice.parent} · ${invoice.student}</b></div><div><span>已收款</span><b>${usd(invoice.paid || 0)}</b></div></div>
+      <label>账单说明<input class="field-input" id="invoice-edit-label" required value="${invoice.item || ''}" placeholder="Monthly invoice / Tuition adjustment"></label>
+      <div class="form-grid"><label>总金额<input class="field-input" id="invoice-edit-total" type="number" min="0" step="0.01" required value="${invoice.total || 0}"></label><label>Due date<input class="field-input" id="invoice-edit-due" type="date" value="${invoice.due || ''}"></label></div>
+      <div class="form-grid"><label>账单类型<select class="field-input" id="invoice-edit-type"><option value="monthly" ${invoiceTypeValue === 'monthly' ? 'selected' : ''}>Monthly</option><option value="semester" ${invoiceTypeValue === 'semester' ? 'selected' : ''}>Full semester</option><option value="one_time" ${invoiceTypeValue === 'one_time' ? 'selected' : ''}>One-time</option></select></label><label>账期<select class="field-input" id="invoice-edit-period"><option value="${currentMonthKey()}" ${periodKey.startsWith(currentMonthKey()) ? 'selected' : ''}>本月 ${currentMonthKey()}</option><option value="${nextMonthKey}" ${periodKey.startsWith(nextMonthKey) ? 'selected' : ''}>下个月 ${nextMonthKey}</option><option value="full-semester" ${periodKey === 'full-semester' ? 'selected' : ''}>整学期</option></select></label></div>
+      <p class="tiny">如果已收款金额大于新总金额，系统会保留已收款记录，但这张账单会显示为已付清。</p>
+      <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存账单</button></div>
+    </form></div></div>`
 }
 
 function paymentConfirmModal(invoice) {
@@ -1777,7 +1816,8 @@ function bind() {
     const input = $('#msg')
     const body = input.value.trim()
     if (!body) return
-    if (isProductionConnected) {
+    const activeThreadIsCourse = String(S.thread || '').startsWith('course:')
+    if (isProductionConnected && !activeThreadIsCourse) {
       try {
         await sendPortalMessage({ parentId: S.role === 'admin' ? S.thread : S.user?.id, body })
         await refreshRemoteData()
@@ -1789,6 +1829,7 @@ function bind() {
       if (!S.thread && S.role === 'parent') S.thread = adminMessageThreadId()
       S.messages.push([S.thread, classMessageSenderName(), '刚刚', body, 1, S.role])
       render()
+      if (isProductionConnected && activeThreadIsCourse) toast('课程群消息已显示在当前会话；线上持久保存需要启用 course_messages 表')
     }
   })
   $('#homework-form')?.addEventListener('submit', (event) => {
@@ -1878,6 +1919,7 @@ function bind() {
   $('#term-form')?.addEventListener('submit', handleTermSubmit)
   $('#student-form')?.addEventListener('submit', handleStudentSubmit)
   $('#payment-confirm-form')?.addEventListener('submit', handlePaymentConfirmSubmit)
+  $('#invoice-edit-form')?.addEventListener('submit', handleInvoiceEditSubmit)
   $('[data-payment-confirm-submit]')?.addEventListener('click', handlePaymentConfirmSubmit)
   $('#transport-form')?.addEventListener('submit', handleTransportSubmit)
   $('#transport-student')?.addEventListener('change', (event) => {
@@ -1907,6 +1949,13 @@ function bind() {
     if (!invoice) return toast('找不到这张 invoice')
     $('#modal')?.remove()
     document.body.insertAdjacentHTML('beforeend', paymentConfirmModal(invoice))
+    modalBind()
+  })
+  $$('[data-invoice-edit]').forEach((button) => button.onclick = () => {
+    const invoice = S.invoices.find((item) => item.id === button.dataset.invoiceEdit)
+    if (!invoice) return toast('找不到这张 invoice')
+    $('#modal')?.remove()
+    document.body.insertAdjacentHTML('beforeend', invoiceEditModal(invoice))
     modalBind()
   })
   $$('[data-payment-plan]').forEach((button) => button.onclick = () => {
@@ -2419,6 +2468,61 @@ async function handlePaymentConfirmSubmit(event) {
   }
 }
 
+async function handleInvoiceEditSubmit(event) {
+  event.preventDefault()
+  const invoiceId = $('#invoice-edit-id')?.value
+  const invoice = S.invoices.find((item) => item.id === invoiceId)
+  try {
+    if (!invoice) throw new Error('找不到这张 invoice')
+    const label = $('#invoice-edit-label')?.value.trim()
+    const total = Number($('#invoice-edit-total')?.value || 0)
+    const due = $('#invoice-edit-due')?.value || ''
+    const type = $('#invoice-edit-type')?.value || 'monthly'
+    const period = $('#invoice-edit-period')?.value || currentMonthKey()
+    if (!label) throw new Error('请填写账单说明')
+    if (total < 0) throw new Error('总金额不能小于 0')
+    const paid = invoice.paid || 0
+    const nextStatus = paid >= total ? 'paid' : paid > 0 ? 'partial' : 'unpaid'
+    if (isProductionConnected) {
+      const updated = await updateInvoiceAdminFields({
+        invoiceId,
+        label,
+        totalCents: Math.round(total * 100),
+        dueOn: due,
+        periodKey: period,
+        invoiceType: type,
+        status: nextStatus
+      })
+      await refreshRemoteData()
+      Object.assign(invoice, {
+        item: updated.label || label,
+        total: (updated.total_cents || 0) / 100,
+        paid: (updated.paid_cents || 0) / 100,
+        status: updated.status || nextStatus,
+        due: updated.due_on || due,
+        periodKey: updated.period_key || period,
+        invoiceType: updated.invoice_type || type
+      })
+    } else {
+      Object.assign(invoice, {
+        item: label,
+        total,
+        status: nextStatus,
+        due,
+        periodKey: period,
+        invoiceType: type,
+        periodLabel: type === 'monthly' ? `${period} Monthly Invoice` : type === 'semester' ? 'Full Semester Invoice' : 'One-time Invoice'
+      })
+      if (invoice.items?.length === 1) invoice.items[0].amount = total
+    }
+    $('#modal')?.remove()
+    render()
+    toast('账单已更新')
+  } catch (error) {
+    toast(error.message || '账单更新失败')
+  }
+}
+
 function createCombinedInvoice(groupKey) {
   if (isProductionConnected) {
     toast('生产版合并账单需要后端 RPC 支持；当前先在本地 demo 测试。')
@@ -2839,6 +2943,7 @@ async function updateApplication(payload) {
     app.status = 'submitted'
     app.paymentOpen = false
     app.notes = '申请已退回待审核队列。'
+    S.invoices = S.invoices.filter((invoice) => invoice.applicationId !== app.id || invoice.status === 'paid')
   }
   if (action === 'accept') {
     app.status = 'accepted'

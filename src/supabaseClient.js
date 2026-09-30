@@ -412,6 +412,28 @@ export async function confirmManualPaymentForApplication({ applicationId, invoic
   return updatedInvoice
 }
 
+export async function updateInvoiceAdminFields({ invoiceId, label, totalCents, dueOn, periodKey, invoiceType, status }) {
+  const supabase = await getSupabase()
+  const payload = {
+    label,
+    base_amount_cents: totalCents,
+    total_cents: totalCents,
+    due_on: dueOn || null,
+    period_key: periodKey,
+    invoice_type: invoiceType,
+    status,
+    updated_at: new Date().toISOString()
+  }
+  const { data, error } = await supabase
+    .from('invoices')
+    .update(payload)
+    .eq('id', invoiceId)
+    .select('id, label, total_cents, paid_cents, status, due_on, period_key, invoice_type')
+    .single()
+  if (error) throw error
+  return data
+}
+
 export async function finalizeEnrollmentForApplication({ applicationId }) {
   const supabase = await getSupabase()
 
