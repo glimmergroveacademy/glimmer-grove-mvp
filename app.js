@@ -1072,7 +1072,6 @@ function courseCard(course) {
 }
 
 function messagesPage() {
-  if (isProductionConnected && S.role === 'admin') return portalMessagesPage()
   const threads = messageThreads()
   if (S.role === 'parent' && !threads.length) {
     threads.push({
@@ -1088,7 +1087,9 @@ function messagesPage() {
   if (activeThread) S.thread = activeThread.id
   const canSendMessage = Boolean(activeThread) || S.role === 'parent'
   const msgs = activeThread ? S.messages.filter((message) => message[0] === activeThread.id) : []
-  const subtitle = S.role === 'teacher'
+  const subtitle = S.role === 'admin'
+    ? '管理员可以查看家长私聊，也可以进入所有课程群聊。'
+    : S.role === 'teacher'
     ? '老师可以按课程给班级发送群消息。'
     : '家长可以联系招生办公室；报名或申请课程后，会出现对应班级消息频道。'
   return `${head('MESSAGES', '家校消息', subtitle)}
@@ -1850,7 +1851,8 @@ function bind() {
         if (activeThreadIsCourse) {
           await sendCourseMessage({ courseId: S.thread.replace('course:', ''), body })
         } else {
-          await sendPortalMessage({ parentId: S.role === 'admin' ? S.thread : S.user?.id, body })
+          const parentId = S.role === 'admin' ? String(S.thread || '').replace(/^admin:/, '') : S.user?.id
+          await sendPortalMessage({ parentId, body })
         }
         await refreshRemoteData()
         render()
