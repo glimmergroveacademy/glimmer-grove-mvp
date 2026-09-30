@@ -541,10 +541,12 @@ const parentConversationTitle = (parentId, fallbackParent = '家长') => {
   return childText ? `${childText} - ${parentName}` : parentName
 }
 const messageThreads = () => {
+  const currentTerm = activeTerm()
+  const courseInCurrentTerm = (course) => !currentTerm?.id || !course.termId || course.termId === currentTerm.id
   const courseThreads = (S.role === 'admin' ? courses : S.role === 'teacher' ? teacherCourses() : (() => {
     const ids = [...new Set(parentApplications().flatMap((app) => app.courseIds))]
     return ids.map(courseById).filter(Boolean)
-  })()).map((course) => ({
+  })()).filter(courseInCurrentTerm).map((course) => ({
     id: `course:${course.id}`,
     type: 'course',
     title: courseDisplayTitle(course),
