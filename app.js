@@ -205,7 +205,7 @@ function applyDemoSnapshot(saved = {}) {
 }
 
 const $ = (selector) => document.querySelector(selector)
-const $$ = (selector) => document.querySelectorAll(selector)
+const $$ = (selector) => Array.from(document.querySelectorAll(selector))
 const usd = (amount) => '$' + amount.toFixed(2)
 const root = $('#root')
 const modeLabel = () => isProductionConnected ? 'Supabase connected' : 'Demo data'
