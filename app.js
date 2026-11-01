@@ -7,6 +7,7 @@ import {
   saveStudentProfile,
   saveTeacher,
   saveTerm,
+  getSupabase,
   signInParent,
   signInWithGoogle,
   signOutParent,
@@ -50,8 +51,11 @@ const S = {
   termFilter: 'all',
   adminChildKey: '',
   applicationStudentId: '',
+  courseStudentFilter: '',
+  courseGradeFilter: '',
   transportStudentId: '',
   authMode: 'login',
+  confirmationEmail: '',
   loading: isProductionConnected,
   user: null,
   uploads: [],
@@ -59,6 +63,8 @@ const S = {
   terms: [],
   profiles: [],
   payments: [],
+  credits: [],
+  creditError: '',
   enrollments: [],
   transportRequests: [],
   homework: weeklyHomework,
@@ -139,7 +145,7 @@ const createDemoParentUser = ({ email, fullName, phone }) => ({
 const demoStorageKey = 'glimmer-grove-demo-state-v10'
 const legacyDemoStorageKeys = ['glimmer-grove-demo-state-v1', 'glimmer-grove-demo-state-v2', 'glimmer-grove-demo-state-v3', 'glimmer-grove-demo-state-v4', 'glimmer-grove-demo-state-v5', 'glimmer-grove-demo-state-v6', 'glimmer-grove-demo-state-v7', 'glimmer-grove-demo-state-v8', 'glimmer-grove-demo-state-v9']
 const previousDemoStorageKey = ''
-const demoStateFields = ['students', 'applications', 'transportRequests', 'invoices', 'enrolled', 'payments', 'enrollments', 'messages', 'homework', 'terms']
+const demoStateFields = ['students', 'applications', 'transportRequests', 'invoices', 'enrolled', 'payments', 'enrollments', 'messages', 'homework', 'terms', 'credits', 'profiles']
 
 function loadDemoState() {
   if (isProductionConnected) return
@@ -266,6 +272,8 @@ const applicationPaymentPreference = (app) => app.paymentPreference || app.notes
 const inferredPaymentPlan = (app) => app.paymentPlan || (S.invoices.find((invoice) => invoice.applicationId === app.id)?.item?.toLowerCase().includes('monthly') ? 'monthly' : '')
 const paymentPlanLabel = (app) => inferredPaymentPlan(app) === 'monthly' ? 'M' : inferredPaymentPlan(app) === 'semester' ? 'Full' : ''
 const courseGrade = (course = {}) => normalizeGradeLabel(course.grade || [...gradeLabels, '幼儿园', '一年级', '二年级', '三年级', '四年级', '五年级'].find((grade) => (course.title || '').includes(grade)) || '')
+const courseEligibleGrades = (course = {}) => course.eligibleGrades?.length ? course.eligibleGrades.map(normalizeGradeLabel) : courseGrade(course) ? [courseGrade(course)] : []
+const courseFitsStudent = (course, student) => !courseEligibleGrades(course).length || courseEligibleGrades(course).includes(normalizeGradeLabel(student?.grade))
 const courseTitleWithGrade = (title, category, grade) => {
   const cleanTitle = (title || '').trim()
   const normalizedGrade = normalizeGradeLabel(grade)
@@ -324,8 +332,15 @@ const transportRequestPaid = (request) => {
 }
 const nextMonthLabel = () => {
   const date = new Date()
+  date.setDate(1)
   date.setMonth(date.getMonth() + 1)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')} 月度提醒`
+}
+const nextMonthKey = () => {
+  const date = new Date()
+  date.setDate(1)
+  date.setMonth(date.getMonth() + 1)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }
 const currentMonthKey = () => new Date().toISOString().slice(0, 7)
 const currentMonthLabel = () => `${currentMonthKey()} 本月账单`
@@ -370,6 +385,26 @@ const parentMonthlyBillingRows = () => parentApplications()
     const detail = invoice ? `${invoice.id} · ${invoicePeriodLabel(invoice)}` : '学校生成月度账单后会显示付款入口'
     return `<div class="monthly-billing-row"><div><strong>${app.student}</strong><span>${detail}</span></div><div><b>${usd(balance)}</b><i class="status ${klass}">${label}</i></div></div>`
   })
+const adminMonthlyTuitionRows = () => S.applications
+  .filter((app) => ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status) && inferredPaymentPlan(app) === 'monthly')
+  .map((app) => {
+    const amount = monthlyRecurringAmount(app)
+    const monthlyItems = app.courseIds
+      .map(courseById)
+      .filter(courseAllowsMonthly)
+      .map(courseDisplayTitle)
+    const transport = activeTransportForStudent(app.studentId)
+    if (transport) monthlyItems.push(`${transport.schoolName} 接送`)
+    const invoice = S.invoices.find((item) => (
+      (item.applicationId === app.id || item.applicationIds?.includes(app.id))
+      && (invoiceType(item) === 'monthly' || String(item.item || '').toLowerCase().includes('monthly'))
+      && invoicePeriodKey(item).startsWith(nextMonthKey())
+    ))
+    const paid = invoice && (invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0))
+    const status = invoice ? (paid ? '<span class="status paid">下月已付</span>' : '<span class="status pending">下月已开票</span>') : '<span class="status pending">需要生成</span>'
+    return [app.parent || '家长', app.student, monthlyItems.join('<br>') || '月付项目', usd(amount), invoice?.id || '未生成', status]
+  })
+  .filter((row) => row[3] !== usd(0))
 const appReadyForBilling = (app) => ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app)
 const transportReadyForBilling = (request) => ['pending', 'approved', 'active'].includes(request.status) && !transportInvoiceForRequest(request)
 const preferredBillingPlan = (app) => applicationPaymentPreference(app) === '按月支付' && applicationAllowsMonthly(app) ? 'monthly' : 'semester'
@@ -656,8 +691,8 @@ function loadingScreen() {
 
 function authScreen() {
   const isSignup = S.authMode === 'signup'
-  const emailConfirmNotice = isSignup && isProductionConnected
-    ? `<div class="auth-notice"><strong>注册后请先确认邮箱</strong><span>提交注册后，我们会发送确认邮件。请到邮箱点击确认链接，然后再回到这里登录。没有看到邮件时，请检查 Spam / Junk 文件夹。</span></div>`
+  const emailConfirmNotice = isSignup
+    ? `<div class="auth-notice" role="note"><strong>请到邮箱完成注册 · Check your email</strong><span>使用邮箱和密码注册后，请打开确认邮件并点击链接，再返回登录。请同时检查 Spam / Junk。Check your inbox and spam folder for the confirmation email. 使用 Google 注册无需另行确认邮件。</span></div>`
     : ''
   return `<div class="auth-shell">
     <div class="auth-card">
@@ -666,6 +701,7 @@ function authScreen() {
       <h1>${isSignup ? '家长注册' : '家长登录'}</h1>
       <p>${isSignup ? '创建家长账号后，需要先完成邮箱确认，才可以登录并提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
       ${emailConfirmNotice}
+      ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱 / Check your email</strong><span>确认邮件已发送至 ${escapeHtml(S.confirmationEmail)}。点击邮件中的确认链接后再登录；也请检查 Spam / Junk。</span></div>` : ''}
       <form id="auth-form" class="auth-form">
         ${isSignup ? '<div class="form-grid"><label>Parent first name<input id="auth-first-name" required autocomplete="given-name" placeholder="First name"></label><label>Parent last name<input id="auth-last-name" required autocomplete="family-name" placeholder="Last name"></label></div><label>电话<input id="auth-phone" autocomplete="tel" placeholder="Phone"></label>' : ''}
         <label>Email<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
@@ -713,6 +749,7 @@ function mapRemoteCourse(course) {
     id: course.id,
     termId: course.term_id,
     teacherId: course.teacher_id,
+    eligibleGrades: course.eligible_grades || [],
     title: course.title,
     en: course.category,
     cat: course.category,
@@ -763,6 +800,10 @@ function mapRemoteInvoice(invoice) {
   return {
     id: invoice.id,
     applicationId: invoice.application_id,
+    parentId: invoice.parent_id,
+    studentId: invoice.student_id,
+    credit: (invoice.credit_cents || 0) / 100,
+    checkoutSession: invoice.stripe_checkout_session_id || '',
     parent: invoice.parent?.full_name || activeParentName(),
     student: invoice.students?.full_name || 'Student',
     item: invoice.label,
@@ -884,7 +925,13 @@ async function refreshRemoteData() {
     grade: normalizeGradeLabel(student.grade),
     school: student.elementary_school,
     birthdate: safeBirthdate(student.birthdate),
-    allergies: student.allergies || ''
+    allergies: student.allergies || '',
+    emergencyContact: student.emergency_contact_name || '',
+    emergencyRelationship: student.emergency_contact_relationship || '',
+    emergencyPhone: student.emergency_contact_phone || '',
+    pediatrician: student.pediatrician_name || '',
+    pediatricianPhone: student.pediatrician_phone || '',
+    notes: student.notes || ''
   }))
   S.applications = data.applications.map(mapRemoteApplication)
   S.invoices = data.invoices.map(mapRemoteInvoice)
@@ -892,6 +939,8 @@ async function refreshRemoteData() {
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
   S.transportRequests = (data.transportRequests || []).map(mapRemoteTransportRequest)
   S.portalMessages = (data.portalMessages || []).map(mapRemotePortalMessage)
+  S.credits = data.credits || []
+  S.creditError = data.creditError || ''
   S.messages = [
     ...S.portalMessages.map(remotePortalMessageTuple),
     ...(data.courseMessages || []).map(mapRemoteCourseMessage)
@@ -1003,6 +1052,8 @@ function childrenPage() {
       <div class="child-detail-grid">
         <div><small>生日</small><strong>${student.birthdate || '未填写'}</strong></div>
         <div><small>过敏 / 注意事项</small><strong>${student.allergies || '无'}</strong></div>
+        <div><small>紧急联系人</small><strong>${escapeHtml(student.emergencyContact || '未填写')} · ${escapeHtml(student.emergencyPhone || '')}</strong></div>
+        <div><small>儿医</small><strong>${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '')}</strong></div>
         <div><small>课程申请</small><strong>${appCount} 个</strong></div>
         <div><small>接送申请</small><strong>${transportCount} 个</strong></div>
       </div>
@@ -1035,8 +1086,9 @@ function coursesPage() {
   return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
     ${termSelector()}
     ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
+    ${S.role === 'parent' ? `<div class="course-child-filters form-grid"><label class="field-label">孩子<select class="field-input" id="course-student-filter"><option value="">所有孩子</option>${S.students.map((student) => `<option value="${student.id}" ${S.courseStudentFilter === student.id ? 'selected' : ''}>${escapeHtml(student.name)} · ${escapeHtml(student.grade)}</option>`).join('')}</select></label><label class="field-label">适用年级<select class="field-input" id="course-grade-filter"><option value="">所有年级</option>${gradeLabels.map((grade) => `<option ${S.courseGradeFilter === grade ? 'selected' : ''}>${grade}</option>`).join('')}</select></label></div>` : ''}
     <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
-    ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div>` : `<section class="card"><p class="muted">${S.role === 'admin' ? '暂无课程。请管理员先手动新增课程。' : '当前学期暂无开放报名课程。'}</p></section>`}`
+    ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div><p class="muted" id="course-filter-empty" hidden>没有符合当前孩子、年级或搜索条件的课程。</p>` : `<section class="card"><p class="muted">${S.role === 'admin' ? '暂无课程。请管理员先手动新增课程。' : '当前学期暂无开放报名课程。'}</p></section>`}`
 }
 
 function courseEnrollmentSummary(courseList) {
@@ -1061,11 +1113,11 @@ function courseCard(course) {
   const billingNote = courseAllowsMonthly(course)
     ? `${course.term} · 可按月或整学期付款 · 整学期约 ${usd(courseSemesterTuition(course, months))}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}`
     : `${course.term} · 整学期价格${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}`
-  return `<article class="course-card" data-cat="${course.cat}" data-key="${course.title} ${course.en}">
+  return `<article class="course-card" data-course-id="${course.id}" data-cat="${course.cat}" data-key="${escapeHtml(`${course.title} ${course.en}`)}">
     <div class="course-cover ${visual.color}"><span>${visual.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
-      <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li></ul>
-      <div class="course-footer"><div><strong>${usd(course.price)}${courseBillingUnit(course)}</strong><small>${billingNote}</small></div>
+      <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li><li>${courseEligibleGrades(course).join(' / ') || '所有年级'}</li></ul>
+      <div class="course-footer"><div><strong>${usd(course.price)}${courseBillingUnit(course)}</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseSemesterTuition(course, months))} / semester</strong>` : ''}<small>${billingNote}</small></div>
         ${S.role === 'admin' ? `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
       ${S.role === 'admin' ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
@@ -1187,8 +1239,93 @@ function billingPage() {
   })
   return `${head('BILLING', admin ? '财务与账单' : '账单与付款', admin ? 'Morning Star 风格账单模型：invoice、payment、reminder、import、deposit。' : '只有学校确认并开放付款后，账单和付款说明才会显示。')}
     ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张 invoice`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : `${billingReminderCard()}${paymentGateCard()}`}
+    ${admin ? adminMonthlyTuitionReminder() : ''}
+    ${creditAccountPanel()}
     ${admin ? combinedBillingDrafts() : ''}
     <section class="card table-card"><div class="section-title"><div><h2>${admin ? '最近交易' : 'Invoice 历史'}</h2><p>${visibleInvoices.length} 条可见账单</p></div><button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button></div>${table(rows, ['Invoice', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', ''])}</section>`
+}
+
+function adminMonthlyTuitionReminder() {
+  const rows = adminMonthlyTuitionRows()
+  const total = rows.reduce((sum, row) => sum + Number(String(row[3]).replace(/[^0-9.]/g, '') || 0), 0)
+  return `<section class="card table-card">
+    <div class="section-title"><div><h2>${nextMonthKey()} 月付名单</h2><p>${rows.length} 个孩子预计需要缴纳下个月月费 · 合计 ${usd(total)}</p></div></div>
+    ${rows.length ? table(rows, ['家长', '孩子', '月付项目', '预计金额', '下月 invoice', '状态']) : '<p class="muted">暂无按月付款学生。</p>'}
+  </section>`
+}
+
+function creditParentId() {
+  return S.user?.id || (!isProductionConnected ? S.profiles.find((profile) => profile.role === 'parent' && profile.full_name === activeParentName())?.id : null)
+}
+
+function creditBalance(parentId = creditParentId()) {
+  return S.credits.filter((entry) => entry.parent_id === parentId).reduce((sum, entry) => sum + entry.amount_cents, 0)
+}
+
+function creditAccountPanel() {
+  const admin = S.role === 'admin'
+  if (S.creditError) return '<section class="credit-account"><h2>Credit</h2><p>Credit 暂不可用，请联系学校。</p></section>'
+  const entries = admin ? S.credits : S.credits.filter((entry) => entry.parent_id === creditParentId())
+  const parents = S.profiles.filter((profile) => profile.role === 'parent')
+  const rows = entries.map((entry) => [new Date(entry.created_at).toLocaleDateString(), admin ? escapeHtml(parents.find((parent) => parent.id === entry.parent_id)?.full_name || entry.parent_id) : 'Credit', usd(entry.amount_cents / 100), escapeHtml(entry.reason), entry.invoice_id || '-'])
+  return `<section class="credit-account"><div class="section-title"><h2>${admin ? '家庭 Credit' : `可用 Credit ${usd(creditBalance() / 100)}`}</h2></div>
+    ${admin ? `<form class="auth-form" id="credit-adjust-form"><label>家长<select class="field-input" id="credit-parent" required><option value="">选择家长</option>${parents.map((parent) => `<option value="${parent.id}">${escapeHtml(parent.full_name || parent.email)} · ${usd(creditBalance(parent.id) / 100)}</option>`).join('')}</select></label><div class="form-grid"><label>操作<select class="field-input" id="credit-direction"><option value="1">增加 Credit</option><option value="-1">扣减 Credit</option></select></label><label>金额<input class="field-input" id="credit-amount" type="number" min="0.01" step="0.01" required></label></div><label>原因<input class="field-input" id="credit-reason" required></label><button type="submit" class="button primary">保存 Credit</button></form>` : ''}
+    ${rows.length ? table(rows, ['日期', '家庭', '金额', '原因', 'Invoice']) : '<p class="muted">暂无 Credit 记录。</p>'}</section>`
+}
+
+async function handleCreditAdjustment(event) {
+  event.preventDefault()
+  if (S.role !== 'admin') return
+  const button = event.submitter
+  const parentId = $('#credit-parent').value
+  const amount = Math.round(Number($('#credit-amount').value) * 100) * Number($('#credit-direction').value)
+  const reason = $('#credit-reason').value.trim()
+  const requestId = event.currentTarget.dataset.requestId || crypto.randomUUID()
+  event.currentTarget.dataset.requestId = requestId
+  try {
+    if (!parentId || !reason || !Number.isSafeInteger(amount) || !amount) throw new Error('请填写家长、有效金额和原因')
+    button.disabled = true
+    if (isProductionConnected) {
+      const supabase = await getSupabase()
+      const { error } = await supabase.rpc('adjust_family_credit', { p_parent_id: parentId, p_amount_cents: amount, p_reason: reason, p_request_id: requestId })
+      if (error) throw error
+      await refreshRemoteData()
+    } else {
+      if (creditBalance(parentId) + amount < 0) throw new Error('Credit 余额不能小于 0')
+      S.credits.unshift({ id: requestId, parent_id: parentId, amount_cents: amount, reason, created_at: new Date().toISOString() })
+    }
+    render()
+    toast('Credit 已更新')
+  } catch (error) { toast(error.message) }
+  finally { if (button) button.disabled = false }
+}
+
+async function applyInvoiceCredit(invoiceId, button) {
+  try {
+    button.disabled = true
+    const invoice = S.invoices.find((item) => item.id === invoiceId)
+    if (!invoice) throw new Error('账单不存在')
+    const requestId = button.dataset.requestId || crypto.randomUUID()
+    button.dataset.requestId = requestId
+    if (isProductionConnected) {
+      const supabase = await getSupabase()
+      const { error } = await supabase.rpc('apply_family_credit', { p_invoice_id: invoiceId, p_request_id: requestId })
+      if (error) throw error
+      await refreshRemoteData()
+    } else {
+      const parentId = invoice.parentId || S.user?.id
+      const amount = Math.min(creditBalance(parentId), Math.round((invoice.total - (invoice.paid || 0)) * 100))
+      if (amount <= 0) throw new Error('没有可用 Credit 或待付金额')
+      S.credits.unshift({ id: requestId, parent_id: parentId, invoice_id: invoice.id, amount_cents: -amount, reason: 'Invoice credit', created_at: new Date().toISOString() })
+      invoice.credit = (invoice.credit || 0) + amount / 100
+      invoice.total = Math.round(invoice.total * 100 - amount) / 100
+      if (invoice.total <= (invoice.paid || 0)) invoice.status = 'paid'
+    }
+    $('#modal')?.remove()
+    render()
+    toast('Credit 已抵扣账单')
+  } catch (error) { toast(error.message) }
+  finally { button.disabled = false }
 }
 
 function combinedBillingDrafts() {
@@ -1404,12 +1541,14 @@ function adminChildDetailPanel(group) {
   const billingGroups = combinedBillingGroups()
   const draftInvoices = billingGroups.filter((item) => item.studentId === group.studentId || (!item.studentId && item.student === group.student))
   const invoices = uniqueInvoicesForChild(group)
+  const student = S.students.find((item) => item.id === group.studentId)
   return `<article class="admin-child-card admin-child-detail">
       <div class="admin-child-head">
         <div><h3>${group.student}</h3><p>${group.parent} · ${group.grade || '年级待填'} · ${group.school || '学校待填'}</p></div>
         <span class="pill">${group.apps.length} 课程 · ${group.transports.length} 接送</span>
       </div>
       <div class="admin-child-grid">
+        ${student ? `<div class="admin-child-section"><strong>紧急联系与健康信息</strong><p>紧急联系人：${escapeHtml(student.emergencyContact || '未填写')} · ${escapeHtml(student.emergencyRelationship || '')} · ${escapeHtml(student.emergencyPhone || '未填写')}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p></div>` : ''}
         <div class="admin-child-section"><strong>课程申请</strong>${group.apps.length ? group.apps.map(adminChildCourseItem).join('') : '<p class="muted">暂无课程申请。</p>'}</div>
         <div class="admin-child-section"><strong>接送申请</strong>${group.transports.length ? group.transports.map(adminChildTransportItem).join('') : '<p class="muted">暂无接送申请。</p>'}</div>
       </div>
@@ -1465,6 +1604,7 @@ function transportPage() {
         <div class="demo-payment"><b>$</b><div><strong>接送价格</strong><span id="transport-price">${firstPrice}</span></div></div>
         ${duplicateTransport ? '<div class="demo-payment"><b>!</b><div><strong>已有接送申请</strong><span>这个孩子已有待处理、已批准或进行中的接送申请，请勿重复提交。</span></div></div>' : ''}
         <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
+        <fieldset class="seat-choices"><legend>儿童座椅要求</legend>${[['carseat', 'Carseat'], ['booster', 'Booster'], ['no_need', 'No need']].map(([value, label]) => `<label><input type="radio" name="seat-requirement" value="${value}" required> ${label}</label>`).join('')}</fieldset>
         <button class="button primary wide" type="submit" ${duplicateTransport || !firstStudent ? 'disabled' : ''}>${duplicateTransport ? '已提交申请' : '提交申请'}</button>
       </form>
       <section class="card table-card"><div class="section-title"><div><h2>我的接送申请</h2><p>${requests.length} 条记录</p></div></div>${rows.length ? table(rows, ['孩子', '学校', '类型', '说明', '状态']) : '<p class="muted">暂无接送申请。</p>'}</section>
@@ -1591,8 +1731,8 @@ function backupPage() {
 }
 
 function applicationModal(course) {
-  const preferred = S.students.find((student) => student.id === S.applicationStudentId && !hasActiveCourseApplication(student.id, course.id))
-  const selectedStudent = preferred || S.students.find((student) => !hasActiveCourseApplication(student.id, course.id)) || null
+  const preferred = S.students.find((student) => student.id === S.applicationStudentId && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id))
+  const selectedStudent = preferred || S.students.find((student) => courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id)) || null
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
   const priceSummary = courseAllowsMonthly(course)
@@ -1609,7 +1749,8 @@ function applicationModal(course) {
   const studentPicker = S.students.length
     ? `<label class="field-label">选择孩子</label><div class="student-picker">${S.students.map((student) => {
       const alreadyApplied = hasActiveCourseApplication(student.id, course.id)
-      return `<button class="student-option ${selectedStudent?.id === student.id ? 'selected' : ''}" data-student-pick="${student.id}" ${alreadyApplied ? 'disabled' : ''}><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${alreadyApplied ? '已申请这门课' : `${student.grade || '年级待填'} · ${student.school || '学校待填'}`}</span></div></button>`
+      const eligible = courseFitsStudent(course, student)
+      return `<button class="student-option ${selectedStudent?.id === student.id ? 'selected' : ''}" data-student-pick="${student.id}" ${alreadyApplied || !eligible ? 'disabled' : ''}><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${alreadyApplied ? '已申请这门课' : !eligible ? '年级不适用' : `${student.grade || '年级待填'} · ${student.school || '学校待填'}`}</span></div></button>`
     }).join('')}</div>`
     : '<div class="order-box"><h3>请先添加孩子档案</h3><p class="tiny">孩子姓名、年级、学校和注意事项需要先保存在孩子档案里。</p><button class="button primary" data-page="children" data-close>去添加孩子</button></div>'
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">APPLICATION</span><h2>提交申请</h2></div><button class="icon-button" data-close>×</button></div>
@@ -1627,6 +1768,7 @@ function studentModal(student = {}) {
     .map((grade) => `<option value="${grade}" ${normalizeGradeLabel(student.grade) === grade ? 'selected' : ''}>${grade}</option>`)
     .join('')
   const selectedSchool = normalizeSchoolName(student.school || '')
+  const isOtherSchool = Boolean(selectedSchool && !transportSchools.some(([school]) => school === selectedSchool))
   const schoolOptions = transportSchools
     .map(([school]) => `<option value="${school}" ${selectedSchool === school ? 'selected' : ''}>${school}</option>`)
     .join('')
@@ -1638,9 +1780,14 @@ function studentModal(student = {}) {
         <label>Last name<input class="field-input" id="profile-student-last-name" required value="${lastName}" placeholder="Last name"></label>
       </div>
       <label>年级<select class="field-input" id="profile-student-grade" required><option value="">请选择年级</option>${gradeOptions}</select></label>
-      <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}</select></label>
+      <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}<option value="__other__" ${isOtherSchool ? 'selected' : ''}>Others / 其他学校</option></select></label>
+      <label id="other-school-field" ${isOtherSchool ? '' : 'hidden'}>学校名称<input class="field-input" id="profile-student-other-school" value="${isOtherSchool ? escapeHtml(selectedSchool) : ''}" ${isOtherSchool ? 'required' : ''}></label>
       <label>生日<input class="field-input" id="profile-student-birthdate" type="date" value="${student.birthdate || ''}"></label>
-      <label>过敏 / 注意事项<input class="field-input" id="profile-student-allergies" value="${student.allergies || ''}" placeholder="None"></label>
+      <div class="form-grid"><label>紧急联系人<input class="field-input" id="profile-emergency-contact" required value="${escapeHtml(student.emergencyContact || '')}"></label><label>与孩子关系<input class="field-input" id="profile-emergency-relationship" required value="${escapeHtml(student.emergencyRelationship || '')}"></label></div>
+      <label>紧急联系电话<input class="field-input" id="profile-emergency-phone" type="tel" required value="${escapeHtml(student.emergencyPhone || '')}"></label>
+      <div class="form-grid"><label>儿医姓名 / 诊所<input class="field-input" id="profile-pediatrician" value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话<input class="field-input" id="profile-pediatrician-phone" type="tel" value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
+      <label>过敏信息<textarea class="demo-textarea" id="profile-student-allergies" placeholder="没有请填写 None">${escapeHtml(student.allergies || '')}</textarea></label>
+      <label>其他注意事项<textarea class="demo-textarea" id="profile-student-notes">${escapeHtml(student.notes || '')}</textarea></label>
       <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存孩子</button></div>
     </form></div></div>`
 }
@@ -1648,9 +1795,9 @@ function studentModal(student = {}) {
 function courseModal(course = {}) {
   const teacherOptions = ['<option value="">TBD</option>'].concat(S.teachers.map((teacher) => `<option value="${teacher.id}" ${course.teacherId === teacher.id ? 'selected' : ''}>${teacher.full_name}</option>`)).join('')
   const terms = availableTerms()
-  const termOptions = terms.map((term) => `<option value="${term.id}" ${course.termId === term.id ? 'selected' : ''}>${term.name || `${term.year} ${term.season}`}</option>`).join('')
+  const termOptions = terms.map((term) => `<option value="${term.id}" ${(course.termId || activeTerm()?.id) === term.id ? 'selected' : ''}>${term.name || `${term.year} ${term.season}`}</option>`).join('')
   const gradeOptions = gradeLabels.map((grade) => `<option value="${grade}" ${courseGrade(course) === grade ? 'selected' : ''}>${grade}</option>`).join('')
-  const selectedTerm = terms.find((term) => term.id === course.termId) || terms[0]
+  const selectedTerm = terms.find((term) => term.id === course.termId) || activeTerm()
   const billingMonths = course.billingMonths || selectedTerm?.billing_months || selectedTerm?.billingMonths || 4.5
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">COURSE</span><h2>${course.id ? '编辑课程' : '新建课程'}</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="course-form">
@@ -1658,8 +1805,9 @@ function courseModal(course = {}) {
       <label>课程名称<input class="field-input" id="course-title" required value="${courseDisplayTitle(course) || ''}" placeholder="马立平中文"></label>
       <div class="form-grid"><label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === '美术' ? 'selected' : ''}>美术</option><option ${course.cat === '舞蹈' ? 'selected' : ''}>舞蹈</option><option ${course.cat === '阅读' ? 'selected' : ''}>阅读</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label><label>开课年级<select class="field-input" id="course-grade"><option value="">不按年级</option>${gradeOptions}</select></label></div>
       <label>授课老师<select class="field-input" id="course-teacher">${teacherOptions}</select></label>
+      <fieldset class="grade-choices"><legend>适用学生年级</legend>${gradeLabels.map((grade) => `<label><input type="checkbox" name="eligible-grade" value="${grade}" ${courseEligibleGrades(course).includes(grade) ? 'checked' : ''}> ${grade}</label>`).join('')}</fieldset>
       <div class="form-grid"><label>学期<select class="field-input" id="course-term">${termOptions}</select></label><label>本学期月数<input class="field-input" id="term-billing-months" type="number" min="1" max="12" step="0.5" value="${billingMonths}"></label></div>
-      <label>星期<input class="field-input" id="course-weekday" value="${course.weekday || ''}" placeholder="周六"></label>
+      <label>星期<select class="field-input" id="course-weekday" required><option value="">请选择星期</option>${['周一', '周二', '周三', '周四', '周五', '周六', '周日'].map((day, index) => `<option value="${day}" ${[day, ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][index], `星期${'一二三四五六日'[index]}`].includes(course.weekday) ? 'selected' : ''}>${day}</option>`).join('')}</select></label>
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
       <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>open</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>closed</option></select></label></div>
       <div class="form-grid"><label>学费（中文为月费，其他为整学期）<input class="field-input" id="course-tuition" type="number" min="0" step="1" value="${course.price || 0}"></label><label>书本费<input class="field-input" id="course-book-fee" type="number" min="0" step="1" value="${course.bookFee || 0}"></label></div>
@@ -1718,6 +1866,7 @@ function invoiceModal(invoice) {
   const app = invoice.applicationId ? S.applications.find((item) => item.id === invoice.applicationId) : null
   const locked = app && !canParentPay(app)
   const lineItems = invoice.items?.length ? invoice.items.map((item) => [item.description, '1', usd(item.amount)]) : [[invoice.item, '1', usd(invoice.total)]]
+  if (invoice.credit) lineItems.push(['Credit', '1', `-${usd(invoice.credit)}`])
   const confirmAction = S.role === 'admin' && invoice.status !== 'paid'
     ? `<button class="button rust" data-invoice-confirm="${invoice.id}">确认收款</button>`
     : ''
@@ -1729,6 +1878,7 @@ function invoiceModal(invoice) {
 
 function invoiceEditModal(invoice) {
   const nextMonth = new Date()
+  nextMonth.setDate(1)
   nextMonth.setMonth(nextMonth.getMonth() + 1)
   const nextMonthKey = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}`
   const periodKey = invoicePeriodKey(invoice) || currentMonthKey()
@@ -1832,8 +1982,9 @@ function bind() {
     render()
   })
   $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
+  $('#credit-adjust-form')?.addEventListener('submit', handleCreditAdjustment)
   $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
-  $('[data-sign-out]')?.addEventListener('click', handleSignOut)
+  $$('[data-sign-out]').forEach((button) => button.addEventListener('click', handleSignOut))
   $$('[data-page]').forEach((button) => button.onclick = () => { S.page = button.dataset.page; render() })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
@@ -1894,6 +2045,16 @@ function bind() {
   })
   $$('[data-filter]').forEach((button) => button.onclick = () => { $$('[data-filter]').forEach((item) => item.classList.remove('active')); button.classList.add('active'); filterCourses() })
   $('#search')?.addEventListener('input', filterCourses)
+  $('#course-student-filter')?.addEventListener('change', (event) => {
+    S.courseStudentFilter = event.target.value
+    S.applicationStudentId = event.target.value
+    filterCourses()
+  })
+  $('#course-grade-filter')?.addEventListener('change', (event) => {
+    S.courseGradeFilter = event.target.value
+    filterCourses()
+  })
+  filterCourses()
   $$('[data-apply]').forEach((button) => button.onclick = () => {
     if (!S.students.length) {
       S.page = 'children'
@@ -1916,6 +2077,7 @@ function bind() {
   })
   $$('[data-child-course]').forEach((button) => button.onclick = () => {
     S.applicationStudentId = button.dataset.childCourse
+    S.courseStudentFilter = button.dataset.childCourse
     S.page = 'courses'
     render()
     toast('请选择要添加的课程')
@@ -2191,6 +2353,7 @@ async function handleCourseSubmit(event) {
       title: $('#course-title')?.value.trim(),
       category: $('#course-category')?.value,
       grade: $('#course-grade')?.value,
+      eligibleGrades: $$('[name="eligible-grade"]:checked').map((input) => input.value),
       teacherId: $('#course-teacher')?.value || '',
       termId: $('#course-term')?.value || '',
       termBillingMonths: $('#term-billing-months')?.value || 4.5,
@@ -2204,6 +2367,7 @@ async function handleCourseSubmit(event) {
       location: $('#course-location')?.value.trim(),
       description: $('#course-description')?.value.trim()
     }
+    if (!coursePayload.eligibleGrades.length) throw new Error('请勾选至少一个适用学生年级')
     if (['中文', '数学'].includes(coursePayload.category) && !coursePayload.grade) {
       throw new Error('中文/数学课程请手动选择一个开课年级')
     }
@@ -2220,6 +2384,7 @@ async function handleCourseSubmit(event) {
         id: existing?.id || `course-${Math.floor(Math.random() * 9000 + 1000)}`,
         title: coursePayload.title,
         grade: normalizeGradeLabel(coursePayload.grade),
+        eligibleGrades: coursePayload.eligibleGrades,
         en: coursePayload.category,
         cat: coursePayload.category,
         teacher: teacher?.full_name || existing?.teacher || 'TBD',
@@ -2412,10 +2577,12 @@ async function handleTransportSubmit(event) {
       studentId,
       schoolName: student.school,
       serviceType: '放学接送',
+      seatRequirement: $('[name="seat-requirement"]:checked')?.value,
       scheduleNote: $('#transport-note')?.value.trim()
     }
+    if (!payload.seatRequirement) throw new Error('请选择儿童座椅要求')
     const price = transportPriceForSchool(payload.schoolName)
-    payload.scheduleNote = [`价格：${price}`, payload.scheduleNote].filter(Boolean).join('\n')
+    payload.scheduleNote = [`价格：${price}`, `儿童座椅：${({ carseat: 'Carseat', booster: 'Booster', no_need: 'No need' })[payload.seatRequirement]}`, payload.scheduleNote].filter(Boolean).join('\n')
 
     if (isProductionConnected) {
       await saveTransportRequest(payload)
@@ -2429,6 +2596,7 @@ async function handleTransportSubmit(event) {
         student: student.name,
         schoolName: payload.schoolName,
         serviceType: payload.serviceType,
+        seatRequirement: payload.seatRequirement,
         scheduleNote: payload.scheduleNote,
         status: 'pending',
         adminNotes: '',
@@ -2456,11 +2624,11 @@ async function handlePaymentConfirmSubmit(event) {
     if (amount > balance) throw new Error(`本次金额不能超过剩余金额 ${usd(balance)}`)
     const reference = $('#payment-reference')?.value.trim()
     const note = $('#payment-note')?.value.trim() || 'Admin manual partial payment'
-    if (isProductionConnected && invoice.applicationId) {
+    if (isProductionConnected) {
       const updatedInvoice = await confirmManualPaymentForApplication({
         applicationId: invoice.applicationId,
         invoiceId: invoice.id,
-        provider: config.paymentMode === 'stripe' ? 'stripe' : 'quickpay',
+        provider: config.paymentMode === 'stripe' ? 'manual' : 'quickpay',
         amountCents: Math.round(amount * 100),
         reference,
         note
@@ -2482,7 +2650,7 @@ async function handlePaymentConfirmSubmit(event) {
         invoiceId: invoice.id,
         applicationId: invoice.applicationId || invoice.applicationIds?.[0] || '',
         student: invoice.student,
-        provider: config.paymentMode === 'stripe' ? 'stripe' : 'quickpay',
+        provider: config.paymentMode === 'stripe' ? 'manual' : 'quickpay',
         amount,
         reference: reference || `manual-${invoice.id}-${Date.now()}`,
         note,
@@ -2615,10 +2783,18 @@ async function handleStudentSubmit(event) {
     grade: normalizeGradeLabel($('#profile-student-grade')?.value.trim()),
     school: normalizeSchoolName($('#profile-student-school')?.value.trim()),
     birthdate: normalizeBirthdate($('#profile-student-birthdate')?.value || ''),
-    allergies: $('#profile-student-allergies')?.value.trim()
+    allergies: $('#profile-student-allergies')?.value.trim(),
+    emergencyContact: $('#profile-emergency-contact')?.value.trim(),
+    emergencyRelationship: $('#profile-emergency-relationship')?.value.trim(),
+    emergencyPhone: $('#profile-emergency-phone')?.value.trim(),
+    pediatrician: $('#profile-pediatrician')?.value.trim(),
+    pediatricianPhone: $('#profile-pediatrician-phone')?.value.trim(),
+    notes: $('#profile-student-notes')?.value.trim()
   }
+  if (student.school === '__other__') student.school = $('#profile-student-other-school')?.value.trim()
   try {
     if (!firstName || !lastName || !student.grade || !student.school) throw new Error('请填写孩子 First name、Last name、年级和学校')
+    if (!student.emergencyContact || !student.emergencyRelationship || !student.emergencyPhone) throw new Error('请填写紧急联系人、关系和电话')
     if (isProductionConnected) {
       await saveStudentProfile({ student })
       await refreshRemoteData()
@@ -2631,7 +2807,13 @@ async function handleStudentSubmit(event) {
         grade: student.grade,
         school: student.school,
         birthdate: student.birthdate,
-        allergies: student.allergies
+        allergies: student.allergies,
+        emergencyContact: student.emergencyContact,
+        emergencyRelationship: student.emergencyRelationship,
+        emergencyPhone: student.emergencyPhone,
+        pediatrician: student.pediatrician,
+        pediatricianPhone: student.pediatricianPhone,
+        notes: student.notes
       }
       if (existing) Object.assign(existing, payload)
       else S.students.push(payload)
@@ -2697,11 +2879,13 @@ async function handleAuthSubmit(event) {
     if (!result.session) {
       S.loading = false
       S.authMode = 'login'
+      S.confirmationEmail = email
       render()
       toast('注册成功。请打开邮箱点击确认链接，然后再登录')
       return
     }
     const profile = await ensureCurrentUserProfile(S.user)
+    S.confirmationEmail = ''
     await refreshRemoteData()
     S.loading = false
     S.role = profile?.role || 'parent'
@@ -2751,34 +2935,90 @@ async function handleSignOut() {
 function filterCourses() {
   const cat = $('[data-filter].active')?.dataset.filter || '全部'
   const query = ($('#search')?.value || '').toLowerCase()
+  const student = S.students.find((item) => item.id === S.courseStudentFilter)
   $$('.course-card').forEach((card) => {
-    card.style.display = (cat === '全部' || card.dataset.cat === cat) && card.dataset.key.toLowerCase().includes(query) ? '' : 'none'
+    const course = courseById(card.dataset.courseId)
+    const grades = courseEligibleGrades(course)
+    const eligible = S.role !== 'parent' || ((!student || courseFitsStudent(course, student)) && (!S.courseGradeFilter || !grades.length || grades.includes(S.courseGradeFilter)))
+    card.style.display = eligible && (cat === '全部' || card.dataset.cat === cat) && card.dataset.key.toLowerCase().includes(query) ? '' : 'none'
   })
+  if ($('#course-filter-empty')) $('#course-filter-empty').hidden = $$('.course-card').some((card) => card.style.display !== 'none')
+}
+
+async function checkoutRequest(path, invoiceId) {
+  if (!isProductionConnected) throw new Error('本地演示不收取实际款项，请在 Stripe 测试环境测试')
+  const supabase = await getSupabase()
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session) throw new Error('请先登录')
+  const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ invoiceId }) })
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error || '付款请求失败')
+  return data
+}
+
+async function startStripeCheckout(invoiceId, button) {
+  button.disabled = true
+  try {
+    const data = await checkoutRequest('/api/create-checkout-session', invoiceId)
+    window.location.assign(data.url)
+  } catch (error) { toast(error.message); button.disabled = false }
+}
+
+async function cancelStripeCheckout(invoiceId, button) {
+  button.disabled = true
+  try {
+    await checkoutRequest('/api/cancel-checkout-session', invoiceId)
+    await refreshRemoteData()
+    $('#modal')?.remove()
+    render()
+    toast('银行卡结账已取消，现在可以调整账单或使用 Credit')
+  } catch (error) { toast(error.message); button.disabled = false }
 }
 
 function paymentPanel(total, invoiceId) {
+  const invoice = S.invoices.find((item) => item.id === invoiceId)
+  const balance = Math.max(0, (invoice?.total ?? total) - (invoice?.paid || 0))
+  if (!balance) return `<div class="demo-payment"><div><strong>账单已付清</strong>${invoice?.credit ? `<p>Credit 已抵扣 ${usd(invoice.credit)}</p>` : ''}</div></div>`
+  const credit = !S.creditError && creditBalance(invoice?.parentId || S.user?.id) > 0 && !invoice?.checkoutSession
+    ? `<button class="button secondary" data-apply-credit="${invoiceId}">使用 Credit 抵扣</button>` : ''
+  const credited = invoice?.credit ? `<p>Credit 已抵扣 ${usd(invoice.credit)}</p>` : ''
   if (config.paymentMode === 'stripe') {
-    return `<div class="demo-payment"><b>↗</b><div><strong>Stripe Checkout</strong><span>生产环境会调用 /api/create-checkout-session。后端必须检查 application 状态是 payment_open。</span><button class="button secondary" data-toast="Stripe Checkout 会在连接真实 invoice 后启用">前往 Stripe</button></div></div>`
+    return `<div class="demo-payment"><div><strong>待支付 ${usd(balance)}</strong>${credited}${credit}${S.role === 'parent' ? `<button class="button primary" data-stripe-checkout="${invoiceId}">银行卡付款 / Stripe</button>` : ''}${invoice?.checkoutSession ? `<button class="button secondary" data-cancel-checkout="${invoiceId}">取消银行卡结账</button>` : ''}</div></div>`
   }
   return `<div class="quickpay-box">
     <div><strong>QuickPay / Zelle</strong><span>请按以下信息付款，学校确认到账后报名完成。</span></div>
     <div class="quickpay-grid">
       <div><small>收款人</small><b>${config.zelleRecipientName}</b></div>
       <div><small>收款账号</small><b>${config.zelleRecipientEmail}</b></div>
-      <div><small>付款金额</small><b>${usd(total)}</b></div>
+      <div><small>付款金额</small><b>${usd(balance)}</b></div>
       <div><small>Memo</small><b>${invoiceId}</b></div>
     </div>
-    <p class="tiny">付款后请保留银行 reference / confirmation。管理员会在财务页手动确认收款。</p>
+    ${credited}${credit}<p class="tiny">付款后请保留银行 reference / confirmation。管理员会在财务页手动确认收款。</p>
   </div>`
 }
 
 function modalBind(course) {
   const modal = $('#modal')
+  $$('[data-apply-credit]').forEach((button) => button.onclick = () => applyInvoiceCredit(button.dataset.applyCredit, button))
+  $$('[data-stripe-checkout]').forEach((button) => button.onclick = () => startStripeCheckout(button.dataset.stripeCheckout, button))
+  $$('[data-cancel-checkout]').forEach((button) => button.onclick = () => cancelStripeCheckout(button.dataset.cancelCheckout, button))
   $$('[data-close]').forEach((button) => button.onclick = () => modal.remove())
   $('#course-form')?.addEventListener('submit', handleCourseSubmit)
   $('#teacher-form')?.addEventListener('submit', handleTeacherSubmit)
   $('#term-form')?.addEventListener('submit', handleTermSubmit)
   $('#student-form')?.addEventListener('submit', handleStudentSubmit)
+  $('#invoice-edit-form')?.addEventListener('submit', handleInvoiceEditSubmit)
+  $$('[data-invoice-edit]').forEach((button) => button.onclick = () => {
+    const invoice = S.invoices.find((item) => item.id === button.dataset.invoiceEdit)
+    $('#modal')?.remove()
+    document.body.insertAdjacentHTML('beforeend', invoiceEditModal(invoice))
+    modalBind()
+  })
+  $('#profile-student-school')?.addEventListener('change', (event) => {
+    const other = event.target.value === '__other__'
+    $('#other-school-field').hidden = !other
+    $('#profile-student-other-school').required = other
+  })
   $$('[data-payment-plan]').forEach((button) => button.onclick = () => {
     $('#modal')?.remove()
     updateApplication(`openpay:${button.dataset.paymentPlan}`)
@@ -2795,7 +3035,7 @@ function modalBind(course) {
 
   let step = 1
   const fixedCourseGrade = courseGrade(course)
-  const initialStudent = S.students.find((student) => student.id === S.applicationStudentId && !hasActiveCourseApplication(student.id, course.id)) || S.students.find((student) => !hasActiveCourseApplication(student.id, course.id))
+  const initialStudent = S.students.find((student) => student.id === S.applicationStudentId && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id)) || S.students.find((student) => courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id))
   const draft = { student: {}, selectedStudentId: initialStudent?.id || '', courseLevel: '', paymentPreference: '一次性付清', note: '', busService: false, includeBookFee: Boolean(course.bookFee) }
   $$('[data-student-pick]').forEach((button) => {
     button.onclick = () => {
@@ -2810,6 +3050,10 @@ function modalBind(course) {
     $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
     if (step === 2) {
       const selected = S.students.find((student) => student.id === draft.selectedStudentId)
+      if (!courseFitsStudent(course, selected)) {
+        step = 1
+        return toast('这个孩子的年级不在课程适用范围内')
+      }
       draft.student = {
         id: selected?.id,
         fullName: selected?.name,

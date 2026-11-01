@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test tests/*.test.mjs",
     "dev": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
     "dev:parent": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
     "dev:admin": "NEXT_PUBLIC_DEFAULT_ROLE=admin NEXT_PUBLIC_DEFAULT_PAGE=admin next dev -p 4174",
@@ -17,5 +18,8 @@
     "react": "latest",
     "react-dom": "latest",
     "stripe": "^18.5.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.14"
   }
 }

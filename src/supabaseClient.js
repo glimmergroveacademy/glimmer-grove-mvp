@@ -35,7 +35,8 @@ export async function loadPortalData() {
     supabase.from('course_messages').select('*, courses(id, title, category, teacher_id), sender:profiles!course_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
 
-  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], portalMessages: portalMessages || [], courseMessages: courseMessages || [] }
+  const creditResult = await supabase.from('family_credit_ledger').select('*').order('created_at', { ascending: false })
+  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
 }
 
 export async function sendPortalMessage({ parentId, body }) {
@@ -92,7 +93,7 @@ export async function sendCourseMessage({ courseId, body }) {
   return data
 }
 
-export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '' }) {
+export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '', seatRequirement }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
@@ -103,6 +104,7 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
       student_id: studentId,
       school_name: schoolName,
       service_type: serviceType,
+      seat_requirement: seatRequirement,
       schedule_note: scheduleNote
     })
     .select('id, status')
@@ -124,6 +126,11 @@ export async function saveStudentProfile({ student }) {
     birthdate: student.birthdate || null,
     elementary_school: student.school || '',
     allergies: student.allergies || '',
+    emergency_contact_name: student.emergencyContact || '',
+    emergency_contact_relationship: student.emergencyRelationship || '',
+    emergency_contact_phone: student.emergencyPhone || '',
+    pediatrician_name: student.pediatrician || '',
+    pediatrician_phone: student.pediatricianPhone || '',
     notes: student.notes || ''
   }
 
@@ -233,6 +240,7 @@ export async function saveCourse(course) {
     term_id: termId,
     title: course.title,
     category: course.category,
+    eligible_grades: course.eligibleGrades || [],
     teacher_id: teacher.data?.id || null,
     teacher_name: teacher.data?.full_name || course.teacherName || 'TBD',
     weekday: course.weekday || '',

@@ -13,7 +13,7 @@ export default function HomePage() {
       ZELLE_RECIPIENT_NAME:
         process.env.NEXT_PUBLIC_ZELLE_RECIPIENT_NAME || 'Glimmer Grove Academy',
       ZELLE_RECIPIENT_EMAIL:
-        process.env.NEXT_PUBLIC_ZELLE_RECIPIENT_EMAIL || 'payments@example.com'
+        process.env.NEXT_PUBLIC_ZELLE_RECIPIENT_EMAIL || 'glimmergroveacademy@gmail.com'
     }
 
     import('../app.js')

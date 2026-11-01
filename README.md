@@ -82,6 +82,37 @@ https://your-vercel-domain.vercel.app/api/stripe-webhook
 
 ## Production integration boundary
 
+### Registration fields, Credit and Stripe (2026-10-31)
+
+Before deploying this version, run the entire file
+`supabase/migrations/20261031_registration_credit_stripe.sql` in Supabase Dashboard
+> SQL Editor > New query > Run. Run it after `schema.sql` for a new database too.
+It preserves existing data and may be rerun. The migration adds eligible course
+grades, emergency/pediatrician fields, carseat requirements and Credit transactions.
+
+Admin > Billing supports school-issued Credit adjustments with a required reason.
+Parents see their balance and history, and may apply available Credit to an open
+invoice before paying. Credit is an invoice discount, not a cash payment, refund,
+transfer or card top-up. Completed payments remain in payment history.
+
+To test card payments, set `NEXT_PUBLIC_PAYMENT_MODE=stripe`,
+`STRIPE_SECRET_KEY` to a Stripe test secret, `STRIPE_WEBHOOK_SECRET`,
+`SUPABASE_SERVICE_ROLE_KEY`, and `NEXT_PUBLIC_SITE_URL` in the server environment.
+The Supabase public URL and anon key must also be configured. Never expose server
+secrets in a `NEXT_PUBLIC_` variable. Redeploy after environment changes.
+
+Register `/api/stripe-webhook` in Stripe for `checkout.session.completed`,
+`checkout.session.async_payment_succeeded` and `checkout.session.expired`.
+For local testing use Stripe CLI forwarding to
+`http://127.0.0.1:4173/api/stripe-webhook` and its signing secret. Test partial
+payments, Credit plus card, cancellation and duplicate webhook delivery before
+switching to live keys. Checkout uses the database balance and verified parent;
+webhook recording is transactional and deduplicated. An active card checkout must
+be cancelled before applying Credit, changing totals or recording manual payment.
+The app includes a cancel-checkout button on invoices with an active checkout.
+
+Run the focused server checks with `node --test tests/billing.test.mjs`.
+
 This repository is intentionally a frontend-first MVP with demo state. Before accepting real registrations:
 
 1. Replace demo arrays in `app.js` with Supabase queries for `applications`, `application_course_choices`, `invoices`, and `teacher_weekly_updates`.

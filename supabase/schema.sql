@@ -68,6 +68,11 @@ create table public.students (
   bus_service boolean not null default false,
   elementary_school text not null default '',
   allergies text not null default '',
+  emergency_contact_name text not null default '',
+  emergency_contact_relationship text not null default '',
+  emergency_contact_phone text not null default '',
+  pediatrician_name text not null default '',
+  pediatrician_phone text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -91,6 +96,7 @@ create table public.courses (
   term_id uuid not null references public.terms(id) on delete restrict,
   title text not null,
   category text not null,
+  eligible_grades text[] not null default '{}',
   teacher_id uuid references public.teachers(id) on delete set null,
   teacher_name text not null default 'TBD',
   weekday text not null default '',
@@ -157,6 +163,7 @@ create table public.transport_requests (
   school_name text not null,
   service_type text not null,
   schedule_note text not null default '',
+  seat_requirement text check (seat_requirement in ('carseat', 'booster', 'no_need')),
   status text not null default 'pending',
   admin_notes text not null default '',
   created_at timestamptz not null default now(),

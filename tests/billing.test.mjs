@@ -1,0 +1,29 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { authenticatedUser, invoiceAmountDue } from '../src/server/billing.js'
+
+const invoice = { parent_id: 'parent-1', application_id: 'app-1', status: 'partial', total_cents: 42000, paid_cents: 12000 }
+test('Checkout uses the remaining invoice balance', () => {
+  assert.equal(invoiceAmountDue(invoice, 'parent-1', 'enrolled'), 30000)
+})
+test('Another family cannot pay or inspect an invoice', () => {
+  assert.throws(() => invoiceAmountDue(invoice, 'parent-2', 'enrolled'), /unavailable/)
+})
+test('Review, withdrawn, void and paid invoices cannot open Checkout', () => {
+  for (const state of ['submitted', 'under_review', 'withdrawn', 'waitlisted']) {
+    assert.throws(() => invoiceAmountDue(invoice, 'parent-1', state), /not open/)
+  }
+  for (const state of ['paid', 'void', 'draft']) {
+    assert.throws(() => invoiceAmountDue({ ...invoice, status: state }, 'parent-1', 'enrolled'), /not payable/)
+  }
+})
+test('Negative and fractional cent balances are rejected', () => {
+  for (const total of [100, 12000, 42000.5, NaN]) assert.throws(() => invoiceAmountDue({ ...invoice, total_cents: total }, 'parent-1', 'enrolled'))
+})
+test('Server verifies bearer token with Supabase Auth', async () => {
+  let calls = 0
+  const auth = { auth: { getUser: async (token) => { calls++; return { data: { user: { id: token } }, error: null } } } }
+  assert.equal(await authenticatedUser(new Request('https://example.test'), auth), null)
+  assert.equal(calls, 0)
+  assert.deepEqual(await authenticatedUser(new Request('https://example.test', { headers: { authorization: 'Bearer verified-user' } }), auth), { id: 'verified-user' })
+})
