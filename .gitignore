@@ -17,6 +17,9 @@ build/
 # Vercel
 .vercel/
 
+# Supabase CLI local state
+supabase/.temp/
+
 # Logs
 npm-debug.log*
 yarn-debug.log*

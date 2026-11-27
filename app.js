@@ -1,4 +1,6 @@
 import { config, isProductionConnected } from './src/config.js'
+import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/courseSchedule.js'
+import { coursePricing, parseTuition } from './src/coursePricing.js'
 import {
   ensureCurrentUserProfile,
   getAuthState,
@@ -52,7 +54,14 @@ const S = {
   adminChildKey: '',
   applicationStudentId: '',
   courseStudentFilter: '',
-  courseGradeFilter: '',
+  catalogFilters: {
+    courses: { category: '', grade: '', query: '' },
+    camp: { category: '', grade: '', query: '' }
+  },
+  enrollmentFilters: {
+    courses: { name: '', grade: '', sort: 'name-asc' },
+    camp: { name: '', grade: '', sort: 'name-asc' }
+  },
   transportStudentId: '',
   authMode: 'login',
   confirmationEmail: '',
@@ -78,9 +87,9 @@ const S = {
 
 const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
-  parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['gallery', '✎', '作业'], ['transport', '🚗', '接送'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
+  parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['camp', '⛺', 'Camp'], ['gallery', '✎', '作业'], ['transport', '🚗', '接送'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息']],
-  admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['transport', '🚗', '接送'], ['courses', '📚', '课程'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
+  admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['transport', '🚗', '接送'], ['courses', '📚', '课程'], ['camp', '⛺', 'Camp'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
 const messageBadgeCount = () => {
   if (S.role === 'teacher') return S.messages.filter((message) => String(message[0]).startsWith('course:')).length
@@ -211,6 +220,9 @@ const root = $('#root')
 const modeLabel = () => isProductionConnected ? 'Supabase connected' : 'Demo data'
 const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : config.paymentMode === 'zelle' ? 'QuickPay / Zelle manual confirmation' : 'Demo checkout'
 const courseById = (id) => courses.find((course) => course.id === id)
+const isCamp = (course) => String(course?.cat || '').toLowerCase() === 'camp'
+const catalogKey = () => S.page === 'camp' ? 'camp' : 'courses'
+const catalogFilters = () => S.catalogFilters[catalogKey()]
 const courseVisualByCategory = (category) => ({
   数学: ['数', 'sage'],
   美术: ['艺', 'terracotta'],
@@ -233,9 +245,7 @@ const courseDisplayTitle = (course) => {
 }
 const courseDisplayTime = (course) => {
   if (!course) return ''
-  if (course.cat === '中文') return '3:45-4:45 PM'
-  if (['数学', '美术', '舞蹈', '阅读', '课后班', 'Camp'].includes(course.cat)) return '4:45-5:45 PM'
-  return course.time || '时间待定'
+  return formatCourseSchedule(course)
 }
 const gradeLabels = ['PreK', 'Kindergarten', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5']
 const normalizeGradeLabel = (grade) => ({
@@ -280,10 +290,9 @@ const courseTitleWithGrade = (title, category, grade) => {
   if (!['中文', '数学'].includes(category) || !normalizedGrade || cleanTitle.includes(normalizedGrade)) return cleanTitle
   return `${cleanTitle} · ${normalizedGrade}`
 }
-const courseAllowsMonthly = (course) => course?.cat === '中文'
-const courseBillingUnit = (course) => courseAllowsMonthly(course) ? ' / month' : ' / semester'
-const courseSemesterTuition = (course, months = course?.billingMonths || 4.5) => courseAllowsMonthly(course) ? (course?.price || 0) * months : (course?.price || 0)
-const courseMonthlyTuition = (course) => courseAllowsMonthly(course) ? (course?.price || 0) : (course?.price || 0)
+const courseAllowsMonthly = (course) => Boolean(course) && coursePricing(course).monthly != null
+const courseSemesterTuition = (course, months = course?.billingMonths || 4.5) => coursePricing(course || {}, months).semester
+const courseMonthlyTuition = (course) => coursePricing(course || {}).monthly ?? 0
 const courseStatus = (course = {}) => String(course.status || 'open').toLowerCase()
 const activeTransportForStudent = (studentId) => S.transportRequests.find((request) => request.studentId === studentId && ['approved', 'active'].includes(request.status))
 const transportAmountForSchool = (schoolName, plan) => {
@@ -723,6 +732,7 @@ function page() {
     children: childrenPage,
     'my-applications': parentApplicationsPage,
     courses: coursesPage,
+    camp: () => coursesPage(true),
     messages: messagesPage,
     gallery: galleryPage,
     billing: billingPage,
@@ -764,6 +774,8 @@ function mapRemoteCourse(course) {
     term,
     billingMonths: Number(course.terms?.billing_months || course.billing_months || 4.5),
     price: (course.tuition_cents || 0) / 100,
+    semesterTuition: coursePricing(course).semester,
+    monthlyTuition: coursePricing(course).monthly,
     seats: Math.max(0, (course.capacity || 12) - 1),
     color: courseVisual({ cat: course.category }).color,
     icon: courseVisual({ cat: course.category }).icon,
@@ -1071,27 +1083,34 @@ function childrenPage() {
     </section>`
 }
 
-function coursesPage() {
+function coursesPage(camp = false) {
   const currentTerm = activeTerm()
   if (S.role === 'admin' && currentTerm?.id && (S.termFilter === 'all' || !availableTerms().some((term) => term.id === S.termFilter))) {
     S.termFilter = currentTerm.id
   }
   const visibleCourses = courses.filter((course) => (
-    course.cat !== '课后班'
+    course.cat !== '课后班' && isCamp(course) === camp
     && (S.role === 'admin'
       ? termMatches(course)
       : (courseStatus(course) === 'open' && (!course.termId || course.termId === currentTerm?.id)))
   ))
-  const filterNames = ['全部', '中文', '数学', '美术', '舞蹈', '阅读', 'Camp']
-  return `${head('APPLICATION', S.role === 'admin' ? '课程管理' : '提交课程申请', S.role === 'admin' ? '管理员维护开放课程、容量、费用，并安排授课老师。' : '选择意向课程后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? '<button class="button primary" data-course-new>＋ 新建课程</button>' : '')}
+  const filters = catalogFilters()
+  const categories = [...new Set(['中文', '数学', '美术', '舞蹈', '阅读', ...visibleCourses.map((course) => course.cat)])].filter((category) => category && category !== 'Camp')
+  const title = camp ? (S.role === 'admin' ? 'Camp 管理' : 'Camp 报名') : (S.role === 'admin' ? '课程管理' : '提交课程申请')
+  return `${head(camp ? 'CAMP' : 'APPLICATION', title, S.role === 'admin' ? '维护开放项目、容量、费用，并安排授课老师。' : '选择意向项目后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? `<button class="button primary" data-course-new>＋ 新建${camp ? ' Camp' : '课程'}</button>` : '')}
     ${termSelector()}
     ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
-    ${S.role === 'parent' ? `<div class="course-child-filters form-grid"><label class="field-label">孩子<select class="field-input" id="course-student-filter"><option value="">所有孩子</option>${S.students.map((student) => `<option value="${student.id}" ${S.courseStudentFilter === student.id ? 'selected' : ''}>${escapeHtml(student.name)} · ${escapeHtml(student.grade)}</option>`).join('')}</select></label><label class="field-label">适用年级<select class="field-input" id="course-grade-filter"><option value="">所有年级</option>${gradeLabels.map((grade) => `<option ${S.courseGradeFilter === grade ? 'selected' : ''}>${grade}</option>`).join('')}</select></label></div>` : ''}
-    <div class="toolbar"><div class="search">⌕ <input id="search" placeholder="搜索课程..."></div><div class="filters">${filterNames.map((name, index) => `<button data-filter="${name}" class="${index ? '' : 'active'}">${name}</button>`).join('')}</div></div>
-    ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div><p class="muted" id="course-filter-empty" hidden>没有符合当前孩子、年级或搜索条件的课程。</p>` : `<section class="card"><p class="muted">${S.role === 'admin' ? '暂无课程。请管理员先手动新增课程。' : '当前学期暂无开放报名课程。'}</p></section>`}`
+    <div class="catalog-filters">
+      <label class="field-label">搜索<input class="field-input" id="course-search" value="${escapeHtml(filters.query)}" placeholder="搜索${camp ? ' Camp' : '课程'}名称..."></label>
+      ${!camp ? `<label class="field-label">种类<select class="field-input" id="course-category-filter"><option value="">所有种类</option>${categories.map((category) => `<option value="${escapeHtml(category)}" ${filters.category === category ? 'selected' : ''}>${escapeHtml(category)}</option>`).join('')}</select></label>` : ''}
+      <label class="field-label">适用年级<select class="field-input" id="course-grade-filter"><option value="">所有年级</option>${gradeLabels.map((grade) => `<option value="${grade}" ${filters.grade === grade ? 'selected' : ''}>${grade}</option>`).join('')}</select></label>
+      ${S.role === 'parent' ? `<label class="field-label">孩子<select class="field-input" id="course-student-filter"><option value="">所有孩子</option>${S.students.map((student) => `<option value="${student.id}" ${S.courseStudentFilter === student.id ? 'selected' : ''}>${escapeHtml(student.name)} · ${escapeHtml(student.grade)}</option>`).join('')}</select></label>` : ''}
+    </div>
+    ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div><p class="muted" id="course-filter-empty" hidden>没有符合当前筛选条件的${camp ? ' Camp' : '课程'}。</p>` : `<section class="card"><p class="muted">${S.role === 'admin' ? `暂无${camp ? ' Camp' : '课程'}，可点击上方按钮新建。` : `当前学期暂无开放报名的${camp ? ' Camp' : '课程'}。`}</p></section>`}`
 }
 
 function courseEnrollmentSummary(courseList) {
+  const filters = S.enrollmentFilters[catalogKey()]
   const groups = new Map()
   courseList.forEach((course) => {
     groups.set(course.id, { subject: courseDisplayTitle(course), grade: courseGrade(course) || '-', course })
@@ -1101,9 +1120,37 @@ function courseEnrollmentSummary(courseList) {
     const pending = courseApps.filter((app) => ['submitted', 'under_review', 'waitlisted'].includes(app.status)).length
     const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
     const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === group.course.id && termMatches(enrollment) && (group.grade === '-' || normalizeGradeLabel(enrollment.grade) === group.grade)).length
-    return [group.subject, group.grade, String(courseApps.length), String(pending), String(accepted), String(enrolled)]
+    return [escapeHtml(group.subject), group.grade, String(courseApps.length), String(pending), String(accepted), String(enrolled)]
   })
-  return `<section class="card table-card"><div class="section-title"><div><h2>课程人数</h2><p>按科目和年级统计，每个孩子算一人。</p></div></div>${table(rows, ['科目', '年级', '总申请', '待处理', '通过', '正式报名'])}</section>`
+  const grades = [...new Set([...groups.values()].map((group) => group.grade))].sort(compareGrades)
+  return `<section class="card table-card" id="course-enrollment-summary"><div class="section-title"><div><h2>${S.page === 'camp' ? 'Camp 人数' : '课程人数'}</h2><p>按课程名称和年级统计，每个孩子算一人。</p></div></div>
+    <div class="catalog-filters">
+      <label class="field-label">课程名称<input class="field-input" id="enrollment-name-filter" value="${escapeHtml(filters.name)}" placeholder="搜索课程名称..."></label>
+      <label class="field-label">年级<select class="field-input" id="enrollment-grade-filter"><option value="">所有年级</option>${grades.map((grade) => `<option value="${grade}" ${filters.grade === grade ? 'selected' : ''}>${grade === '-' ? '不按年级' : grade}</option>`).join('')}</select></label>
+      <label class="field-label">排序<select class="field-input" id="enrollment-sort">${[['name-asc', '课程名称：升序'], ['name-desc', '课程名称：降序'], ['grade-asc', '年级：从低到高'], ['grade-desc', '年级：从高到低']].map(([value, label]) => `<option value="${value}" ${filters.sort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    </div>${table(rows, ['课程名称', '年级', '总申请', '待处理', '通过', '正式报名'])}<p class="muted" id="enrollment-filter-empty" hidden>没有符合筛选条件的记录。</p></section>`
+}
+
+function compareGrades(left, right) {
+  const rank = (grade) => gradeLabels.includes(grade) ? gradeLabels.indexOf(grade) : gradeLabels.length
+  return rank(left) - rank(right) || left.localeCompare(right, 'zh-CN', { numeric: true })
+}
+
+function filterEnrollmentSummary() {
+  const section = $('#course-enrollment-summary')
+  if (!section) return
+  const filters = S.enrollmentFilters[catalogKey()]
+  const rows = Array.from(section.querySelectorAll('tbody tr'))
+  const direction = filters.sort.endsWith('desc') ? -1 : 1
+  const nameOf = (row) => row.cells[0].textContent
+  const gradeOf = (row) => row.cells[1].textContent
+  const byName = (left, right) => nameOf(left).localeCompare(nameOf(right), 'zh-CN', { numeric: true })
+  rows.sort((left, right) => direction * (filters.sort.startsWith('grade') ? compareGrades(gradeOf(left), gradeOf(right)) || byName(left, right) : byName(left, right) || compareGrades(gradeOf(left), gradeOf(right))))
+  rows.forEach((row) => {
+    row.hidden = !nameOf(row).toLowerCase().includes(filters.name.trim().toLowerCase()) || Boolean(filters.grade && gradeOf(row) !== filters.grade)
+    section.querySelector('tbody').append(row)
+  })
+  $('#enrollment-filter-empty').hidden = rows.some((row) => !row.hidden)
 }
 
 function courseCard(course) {
@@ -1111,13 +1158,13 @@ function courseCard(course) {
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
   const billingNote = courseAllowsMonthly(course)
-    ? `${course.term} · 可按月或整学期付款 · 整学期约 ${usd(courseSemesterTuition(course, months))}${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}`
-    : `${course.term} · 整学期价格${course.bookFee ? ` · 书本费 ${usd(course.bookFee)}` : ''}`
+    ? `${course.term} · 可按月或整学期付款${course.bookFee ? ` · 书本/材料费 ${usd(course.bookFee)}` : ''}`
+    : `${course.term} · 整学期价格${course.bookFee ? ` · 书本/材料费 ${usd(course.bookFee)}` : ''}`
   return `<article class="course-card" data-course-id="${course.id}" data-cat="${course.cat}" data-key="${escapeHtml(`${course.title} ${course.en}`)}">
     <div class="course-cover ${visual.color}"><span>${visual.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
       <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li><li>${courseEligibleGrades(course).join(' / ') || '所有年级'}</li></ul>
-      <div class="course-footer"><div><strong>${usd(course.price)}${courseBillingUnit(course)}</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseSemesterTuition(course, months))} / semester</strong>` : ''}<small>${billingNote}</small></div>
+      <div class="course-footer"><div><strong>${usd(courseSemesterTuition(course, months))} / semester</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseMonthlyTuition(course))} / month</strong>` : ''}<small>${billingNote}</small></div>
         ${S.role === 'admin' ? `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
       ${S.role === 'admin' ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
@@ -1736,8 +1783,8 @@ function applicationModal(course) {
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
   const priceSummary = courseAllowsMonthly(course)
-    ? `${usd(course.price)} / month · 可一次性付清或按月支付 · 整学期约 ${usd(courseSemesterTuition(course, months))}`
-    : `${usd(course.price)} / semester · 仅整学期付款`
+    ? `${usd(courseSemesterTuition(course, months))} / semester · ${usd(courseMonthlyTuition(course))} / month · 可一次性付清或按月支付`
+    : `${usd(courseSemesterTuition(course, months))} / semester · 仅整学期付款`
   const levelOptions = gradeLabels
     .map((grade) => `<option value="${grade}">${grade}</option>`)
     .join('')
@@ -1799,22 +1846,62 @@ function courseModal(course = {}) {
   const gradeOptions = gradeLabels.map((grade) => `<option value="${grade}" ${courseGrade(course) === grade ? 'selected' : ''}>${grade}</option>`).join('')
   const selectedTerm = terms.find((term) => term.id === course.termId) || activeTerm()
   const billingMonths = course.billingMonths || selectedTerm?.billing_months || selectedTerm?.billingMonths || 4.5
-  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">COURSE</span><h2>${course.id ? '编辑课程' : '新建课程'}</h2></div><button class="icon-button" data-close>×</button></div>
+  const pricing = course.id ? coursePricing(course, billingMonths) : { semester: '', monthly: null }
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">${isCamp(course) ? 'CAMP' : 'COURSE'}</span><h2>${course.id ? '编辑课程' : isCamp(course) ? '新建 Camp' : '新建课程'}</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="course-form">
       <input type="hidden" id="course-id" value="${course.id || ''}">
+      ${!course.id && courses.length ? `<label>从现有课程复制（选填）<select class="field-input" id="course-copy-source"><option value="">不复制，手动填写</option>${courses.map((source) => `<option value="${escapeHtml(source.id)}">${escapeHtml(courseDisplayTitle(source))} · ${escapeHtml(source.term || '未设置学期')}</option>`).join('')}</select></label><p class="muted">选择后填入课程信息，可继续修改。保存后创建一门新课程。</p>` : ''}
       <label>课程名称<input class="field-input" id="course-title" required value="${courseDisplayTitle(course) || ''}" placeholder="马立平中文"></label>
       <div class="form-grid"><label>类别<select class="field-input" id="course-category"><option ${course.cat === '中文' ? 'selected' : ''}>中文</option><option ${course.cat === '数学' ? 'selected' : ''}>数学</option><option ${course.cat === '美术' ? 'selected' : ''}>美术</option><option ${course.cat === '舞蹈' ? 'selected' : ''}>舞蹈</option><option ${course.cat === '阅读' ? 'selected' : ''}>阅读</option><option ${course.cat === 'Camp' ? 'selected' : ''}>Camp</option></select></label><label>开课年级<select class="field-input" id="course-grade"><option value="">不按年级</option>${gradeOptions}</select></label></div>
       <label>授课老师<select class="field-input" id="course-teacher">${teacherOptions}</select></label>
       <fieldset class="grade-choices"><legend>适用学生年级</legend>${gradeLabels.map((grade) => `<label><input type="checkbox" name="eligible-grade" value="${grade}" ${courseEligibleGrades(course).includes(grade) ? 'checked' : ''}> ${grade}</label>`).join('')}</fieldset>
       <div class="form-grid"><label>学期<select class="field-input" id="course-term">${termOptions}</select></label><label>本学期月数<input class="field-input" id="term-billing-months" type="number" min="1" max="12" step="0.5" value="${billingMonths}"></label></div>
-      <label>星期<select class="field-input" id="course-weekday" required><option value="">请选择星期</option>${['周一', '周二', '周三', '周四', '周五', '周六', '周日'].map((day, index) => `<option value="${day}" ${[day, ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][index], `星期${'一二三四五六日'[index]}`].includes(course.weekday) ? 'selected' : ''}>${day}</option>`).join('')}</select></label>
+      <fieldset class="grade-choices"><legend>星期（可多选，至少选择一天）</legend>${weekdayLabels.map((day) => `<label><input type="checkbox" name="course-weekday" value="${day}" ${parseWeekdays(course.weekday).includes(day) ? 'checked' : ''}> ${day}</label>`).join('')}</fieldset>
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
       <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>open</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>closed</option></select></label></div>
-      <div class="form-grid"><label>学费（中文为月费，其他为整学期）<input class="field-input" id="course-tuition" type="number" min="0" step="1" value="${course.price || 0}"></label><label>书本费<input class="field-input" id="course-book-fee" type="number" min="0" step="1" value="${course.bookFee || 0}"></label></div>
+      <div class="form-grid"><label>学费/每学期（必填）<input class="field-input" id="course-tuition" type="number" min="0" step="0.01" required value="${pricing.semester}"></label><label>学费/每月（选填）<input class="field-input" id="course-monthly-tuition" type="number" min="0" step="0.01" value="${pricing.monthly ?? ''}" placeholder="留空则仅支持整学期付款"></label></div>
+      <label>书本/材料费<input class="field-input" id="course-book-fee" type="number" min="0" step="0.01" value="${course.bookFee || 0}"></label>
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
       <label>课程介绍<textarea id="course-description" class="demo-textarea" placeholder="课程简介...">${course.desc || ''}</textarea></label>
       <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存课程</button></div>
     </form></div></div>`
+}
+
+function copyCourseToForm(courseId) {
+  const course = courseById(courseId)
+  if (!course || $('#course-id')?.value) return
+  const pricing = coursePricing(course)
+  const values = {
+    'course-title': courseDisplayTitle(course),
+    'course-category': course.cat,
+    'course-grade': courseGrade(course),
+    'course-teacher': course.teacherId || '',
+    'course-term': course.termId || $('#course-term')?.value || '',
+    'term-billing-months': course.billingMonths || termBillingMonths(course.termId),
+    'course-starts': course.startsAt || '',
+    'course-ends': course.endsAt || '',
+    'course-capacity': course.capacity || 12,
+    'course-status': courseStatus(course),
+    'course-tuition': pricing.semester,
+    'course-monthly-tuition': pricing.monthly ?? '',
+    'course-book-fee': course.bookFee || 0,
+    'course-location': course.location || '',
+    'course-description': course.desc || ''
+  }
+  Object.entries(values).forEach(([id, value]) => {
+    const input = $(`#${id}`)
+    if (!input) return
+    if (input.tagName === 'SELECT' && !Array.from(input.options).some((option) => option.value === String(value))) {
+      if (id === 'course-teacher' || id === 'course-grade') input.value = ''
+      return
+    }
+    input.value = value
+  })
+  const grades = courseEligibleGrades(course)
+  $$('[name="eligible-grade"]').forEach((input) => { input.checked = grades.includes(input.value) })
+  const days = parseWeekdays(course.weekday)
+  $$('[name="course-weekday"]').forEach((input) => { input.checked = days.includes(input.value) })
+  toast('课程信息已复制，可修改后保存为新课程')
 }
 
 function teacherModal() {
@@ -1848,15 +1935,14 @@ function termModal(term = {}) {
 
 function paymentPlanModal(applicationId) {
   const app = S.applications.find((item) => item.id === applicationId)
-  const months = applicationBillingMonths(app)
   const canMonthly = app && applicationAllowsMonthly(app)
   const courseSummary = app?.courseIds.map((courseId) => courseDisplayTitle(courseById(courseId))).filter(Boolean).join('、') || '课程'
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">PAYMENT</span><h2>开放付款</h2></div><button class="icon-button" data-close>×</button></div>
     <div class="modal-content">
-      <p class="muted">${courseSummary}。选择月付时，中文课和接送按月进入首张账单；数学等非月付课程仍在首张账单收整学期。Full Semester 会按 ${months} 个月计算所有可月付项目。</p>
+      <p class="muted">${courseSummary}。选择月付时，已设置月费的课程和接送按月计费；未设置月费的课程仍收整学期学费。整学期付款使用课程填写的每学期金额。</p>
       <div class="student-picker">
         <button class="student-option" data-payment-plan="${applicationId}:semester"><div class="mini-avatar">$</div><div><strong>Full Semester</strong><span>所有课程和接送按整学期计费；包含一次性费用。</span></div></button>
-        ${canMonthly ? `<button class="student-option" data-payment-plan="${applicationId}:monthly"><div class="mini-avatar">$</div><div><strong>Monthly eligible items</strong><span>中文课和接送按月收费；数学等其他课程仍在首张账单收整学期。</span></div></button>` : '<div class="student-option disabled"><div class="mini-avatar">$</div><div><strong>Monthly 不适用</strong><span>这个申请没有中文课或已批准接送服务。</span></div></div>'}
+        ${canMonthly ? `<button class="student-option" data-payment-plan="${applicationId}:monthly"><div class="mini-avatar">$</div><div><strong>Monthly eligible items</strong><span>已设置月费的课程和接送按月收费；其他课程收整学期学费。</span></div></button>` : '<div class="student-option disabled"><div class="mini-avatar">$</div><div><strong>Monthly 不适用</strong><span>这个申请的课程未设置月费，也没有已批准的接送服务。</span></div></div>'}
       </div>
     </div>
     <div class="modal-actions"><button class="button secondary" data-close>取消</button></div></div></div>`
@@ -2043,18 +2129,32 @@ function bind() {
     toast('作业已发布到家长端')
     render()
   })
-  $$('[data-filter]').forEach((button) => button.onclick = () => { $$('[data-filter]').forEach((item) => item.classList.remove('active')); button.classList.add('active'); filterCourses() })
-  $('#search')?.addEventListener('input', filterCourses)
+  $('#course-search')?.addEventListener('input', (event) => {
+    catalogFilters().query = event.target.value
+    filterCourses()
+  })
+  $('#course-category-filter')?.addEventListener('change', (event) => {
+    catalogFilters().category = event.target.value
+    filterCourses()
+  })
   $('#course-student-filter')?.addEventListener('change', (event) => {
     S.courseStudentFilter = event.target.value
     S.applicationStudentId = event.target.value
     filterCourses()
   })
   $('#course-grade-filter')?.addEventListener('change', (event) => {
-    S.courseGradeFilter = event.target.value
+    catalogFilters().grade = event.target.value
     filterCourses()
   })
   filterCourses()
+  const summaryControls = [['enrollment-name-filter', 'name', 'input'], ['enrollment-grade-filter', 'grade', 'change'], ['enrollment-sort', 'sort', 'change']]
+  summaryControls.forEach(([id, key, eventName]) => {
+    $(`#${id}`)?.addEventListener(eventName, (event) => {
+      S.enrollmentFilters[catalogKey()][key] = event.target.value
+      filterEnrollmentSummary()
+    })
+  })
+  filterEnrollmentSummary()
   $$('[data-apply]').forEach((button) => button.onclick = () => {
     if (!S.students.length) {
       S.page = 'children'
@@ -2088,7 +2188,7 @@ function bind() {
     render()
   })
   $('[data-course-new]')?.addEventListener('click', () => {
-    document.body.insertAdjacentHTML('beforeend', courseModal())
+    document.body.insertAdjacentHTML('beforeend', courseModal(S.page === 'camp' ? { cat: 'Camp' } : {}))
     modalBind()
   })
   $$('[data-course-edit]').forEach((button) => button.onclick = () => {
@@ -2179,7 +2279,8 @@ function backupDatasets() {
       teacher: course.teacher,
       term: course.term,
       time: courseDisplayTime(course),
-      tuition: course.price,
+      tuition: courseSemesterTuition(course),
+      monthly_tuition: coursePricing(course).monthly,
       billing_months: course.billingMonths || 4.5,
       book_fee: course.bookFee,
       status: course.status || 'open'
@@ -2357,16 +2458,21 @@ async function handleCourseSubmit(event) {
       teacherId: $('#course-teacher')?.value || '',
       termId: $('#course-term')?.value || '',
       termBillingMonths: $('#term-billing-months')?.value || 4.5,
-      weekday: $('#course-weekday')?.value.trim(),
+      weekday: $$('[name="course-weekday"]:checked').map((input) => input.value).join('、'),
       startsAt: $('#course-starts')?.value || '',
       endsAt: $('#course-ends')?.value || '',
       capacity: $('#course-capacity')?.value,
       status: $('#course-status')?.value,
       tuition: $('#course-tuition')?.value,
+      monthlyTuition: $('#course-monthly-tuition')?.value,
       bookFee: $('#course-book-fee')?.value,
       location: $('#course-location')?.value.trim(),
       description: $('#course-description')?.value.trim()
     }
+    if (!coursePayload.weekday) throw new Error('请勾选至少一个上课星期')
+    const pricing = parseTuition(coursePayload.tuition, coursePayload.monthlyTuition)
+    coursePayload.tuition = pricing.semester
+    coursePayload.monthlyTuition = pricing.monthly
     if (!coursePayload.eligibleGrades.length) throw new Error('请勾选至少一个适用学生年级')
     if (['中文', '数学'].includes(coursePayload.category) && !coursePayload.grade) {
       throw new Error('中文/数学课程请手动选择一个开课年级')
@@ -2396,6 +2502,8 @@ async function handleCourseSubmit(event) {
         termId: coursePayload.termId,
         term: term?.name || existing?.term || '当前学期',
         price: Number(coursePayload.tuition || 0),
+        semesterTuition: pricing.semester,
+        monthlyTuition: pricing.monthly,
         seats: Number(coursePayload.capacity || 12),
         capacity: Number(coursePayload.capacity || 12),
         status: coursePayload.status,
@@ -2409,7 +2517,7 @@ async function handleCourseSubmit(event) {
       else courses.push(localCourse)
     }
     $('#modal')?.remove()
-    S.page = 'courses'
+    S.page = coursePayload.category === 'Camp' ? 'camp' : 'courses'
     render()
     toast('课程已保存')
   } catch (error) {
@@ -2523,7 +2631,7 @@ async function toggleCourseRegistration(courseId) {
   const nextStatus = courseStatus(course) === 'open' ? 'closed' : 'open'
   try {
     if (isProductionConnected) {
-      await saveCourse({ ...course, category: course.cat, tuition: course.price, status: nextStatus })
+      await saveCourse({ ...course, category: course.cat, tuition: courseSemesterTuition(course), monthlyTuition: coursePricing(course).monthly, status: nextStatus })
       await refreshRemoteData()
     } else {
       course.status = nextStatus
@@ -2933,16 +3041,16 @@ async function handleSignOut() {
 }
 
 function filterCourses() {
-  const cat = $('[data-filter].active')?.dataset.filter || '全部'
-  const query = ($('#search')?.value || '').toLowerCase()
+  const filters = catalogFilters()
+  const query = filters.query.trim().toLowerCase()
   const student = S.students.find((item) => item.id === S.courseStudentFilter)
   $$('.course-card').forEach((card) => {
     const course = courseById(card.dataset.courseId)
     const grades = courseEligibleGrades(course)
-    const eligible = S.role !== 'parent' || ((!student || courseFitsStudent(course, student)) && (!S.courseGradeFilter || !grades.length || grades.includes(S.courseGradeFilter)))
-    card.style.display = eligible && (cat === '全部' || card.dataset.cat === cat) && card.dataset.key.toLowerCase().includes(query) ? '' : 'none'
+    const eligible = (!filters.grade || !grades.length || grades.includes(filters.grade)) && (S.role !== 'parent' || !student || courseFitsStudent(course, student))
+    card.hidden = !(eligible && (!filters.category || card.dataset.cat === filters.category) && card.dataset.key.toLowerCase().includes(query))
   })
-  if ($('#course-filter-empty')) $('#course-filter-empty').hidden = $$('.course-card').some((card) => card.style.display !== 'none')
+  if ($('#course-filter-empty')) $('#course-filter-empty').hidden = $$('.course-card').some((card) => !card.hidden)
 }
 
 async function checkoutRequest(path, invoiceId) {
@@ -2999,6 +3107,7 @@ function paymentPanel(total, invoiceId) {
 
 function modalBind(course) {
   const modal = $('#modal')
+  $('#course-copy-source')?.addEventListener('change', (event) => copyCourseToForm(event.target.value))
   $$('[data-apply-credit]').forEach((button) => button.onclick = () => applyInvoiceCredit(button.dataset.applyCredit, button))
   $$('[data-stripe-checkout]').forEach((button) => button.onclick = () => startStripeCheckout(button.dataset.stripeCheckout, button))
   $$('[data-cancel-checkout]').forEach((button) => button.onclick = () => cancelStripeCheckout(button.dataset.cancelCheckout, button))
@@ -3077,12 +3186,12 @@ function modalBind(course) {
         return
       }
       const bookChoice = course.bookFee
-        ? `<label class="check-row"><input id="book" type="checkbox" checked><div><strong>需要教材</strong><span>${usd(course.bookFee)} · 确认后计入账单</span></div></label>`
+        ? `<label class="check-row"><input id="book" type="checkbox" checked><div><strong>书本/材料费</strong><span>${usd(course.bookFee)} · 确认后计入账单</span></div></label>`
         : ''
       const months = course.billingMonths || applicationBillingMonths({ termId: course.termId }) || 4.5
       const priceInfo = courseAllowsMonthly(course)
-        ? `<div><span>学费</span><b>${usd(course.price)} / month</b></div><div><span>整学期估算</span><b>${usd(courseSemesterTuition(course, months))}</b></div>`
-        : `<div><span>学费</span><b>${usd(course.price)} / semester</b></div>`
+        ? `<div><span>学费/每学期</span><b>${usd(courseSemesterTuition(course, months))}</b></div><div><span>学费/每月</span><b>${usd(courseMonthlyTuition(course))}</b></div>`
+        : `<div><span>学费/每学期</span><b>${usd(courseSemesterTuition(course, months))}</b></div>`
       const preferenceOptions = courseAllowsMonthly(course)
         ? '<option value="一次性付清">一次性付清</option><option value="按月支付">按月支付</option>'
         : '<option value="一次性付清">一次性付清</option>'
@@ -3094,8 +3203,8 @@ function modalBind(course) {
       draft.note = [`课程级别：${draft.courseLevel || 'N/A'}`, `付款偏好：${draft.paymentPreference}`, $('#parent-note')?.value.trim() || '家长已提交申请，等待学校确认。'].filter(Boolean).join('\n')
       const months = course.billingMonths || applicationBillingMonths({ termId: course.termId }) || 4.5
       const confirmPrice = courseAllowsMonthly(course)
-        ? `${usd(course.price)} / month；一次性付清会按 ${months} 个月计算`
-        : `${usd(course.price)} / semester`
+        ? `${usd(courseSemesterTuition(course, months))} / semester；${usd(courseMonthlyTuition(course))} / month`
+        : `${usd(courseSemesterTuition(course, months))} / semester`
       $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div>${draft.courseLevel ? `<div><span>课程级别</span><b>${draft.courseLevel}</b></div>` : ''}<div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div><div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
       $('#next').textContent = '提交申请'
     } else {

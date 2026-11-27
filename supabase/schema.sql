@@ -105,6 +105,8 @@ create table public.courses (
   location text not null default '',
   description text not null default '',
   tuition_cents integer not null default 0,
+  semester_tuition_cents integer check (semester_tuition_cents >= 0),
+  monthly_tuition_cents integer check (monthly_tuition_cents >= 0),
   book_fee_cents integer not null default 0,
   clothing_fee_cents integer not null default 0,
   first_month_tuition_cents integer,

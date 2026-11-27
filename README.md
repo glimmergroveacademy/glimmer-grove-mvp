@@ -19,6 +19,20 @@ A responsive, installable web-app prototype for 拾光中文学校 / Glimmer Gro
 - Role switcher and responsive mobile navigation
 - PWA manifest for “Add to Home Screen” testing
 
+## Course tuition fields (2026-11-26)
+
+The course form requires semester tuition and offers optional monthly tuition,
+independently of course category. An empty monthly amount disables monthly payment
+for that course. Book/material fees continue using `book_fee_cents`.
+
+Before deploying these fields to an existing Supabase project, apply
+`supabase/migrations/20261126_course_tuition_options.sql`. This adds nullable
+`semester_tuition_cents` and `monthly_tuition_cents` without rewriting existing
+prices or invoices. Legacy Chinese courses retain their existing monthly price
+and calculated semester price until saved with explicit amounts; other legacy
+courses retain their semester price. Explicit semester tuition is used directly
+and is never multiplied by the term length.
+
 ## Run locally
 
 ```bash

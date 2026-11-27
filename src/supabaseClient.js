@@ -1,5 +1,6 @@
 import { config, isProductionConnected } from './config.js'
 import { createClient } from '@supabase/supabase-js'
+import { coursePricing, parseTuition, courseTuitionCents } from './coursePricing.js'
 
 let client
 const REGISTRATION_FEE_CENTS = 5000
@@ -206,6 +207,7 @@ export async function saveTerm(term) {
 }
 
 export async function saveCourse(course) {
+  const pricing = parseTuition(course.tuition, course.monthlyTuition)
   const supabase = await getSupabase()
   let termId = course.termId
   if (!termId) {
@@ -248,7 +250,9 @@ export async function saveCourse(course) {
     ends_at: course.endsAt || null,
     location: course.location || '',
     description: course.description || '',
-    tuition_cents: Math.round(Number(course.tuition || 0) * 100),
+    tuition_cents: Math.round((course.category === '中文' && pricing.monthly != null ? pricing.monthly : pricing.semester) * 100),
+    semester_tuition_cents: Math.round(pricing.semester * 100),
+    monthly_tuition_cents: pricing.monthly == null ? null : Math.round(pricing.monthly * 100),
     book_fee_cents: Math.round(Number(course.bookFee || 0) * 100),
     capacity: Number(course.capacity || 12),
     status: course.status || 'open',
@@ -320,7 +324,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
 
   const { data: application, error: applicationError } = await supabase
     .from('applications')
-    .select('id, parent_id, student_id, term_id, status, terms(billing_months), application_course_choices(include_book_fee, courses(id, title, category, tuition_cents, book_fee_cents))')
+    .select('id, parent_id, student_id, term_id, status, terms(billing_months), application_course_choices(include_book_fee, courses(*))')
     .eq('id', applicationId)
     .single()
   if (applicationError) throw applicationError
@@ -337,18 +341,16 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
 
   const courseChoices = application.application_course_choices || []
   const billingMonths = Number(application.terms?.billing_months || SEMESTER_MONTHS)
-  const monthlyAllowed = courseChoices.some((choice) => choice.courses?.category === '中文') || Boolean(transportRequests?.[0])
+  const monthlyAllowed = courseChoices.some((choice) => choice.courses && coursePricing(choice.courses, billingMonths).monthly != null) || Boolean(transportRequests?.[0])
   if (plan === 'monthly' && !monthlyAllowed) {
-    throw new Error('这个申请不支持月付：只有中文课或接送服务可以按月付款')
+    throw new Error('这个申请不支持月付：课程未设置月费，也没有已批准的接送服务')
   }
   const items = courseChoices.flatMap((choice) => {
     const course = choice.courses || {}
     const rows = []
-    if (course.tuition_cents) {
-      const monthlyCourse = course.category === '中文'
-      const amount = monthlyCourse && plan === 'semester'
-        ? Math.round(course.tuition_cents * billingMonths)
-        : course.tuition_cents
+    const amount = courseTuitionCents(course, plan, billingMonths)
+    if (amount) {
+      const monthlyCourse = coursePricing(course, billingMonths).monthly != null
       rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' && monthlyCourse ? 'monthly tuition' : 'semester tuition'}`, amount_cents: amount })
     }
     if (plan === 'semester' && choice.include_book_fee && course.book_fee_cents) {
