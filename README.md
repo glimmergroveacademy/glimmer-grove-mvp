@@ -100,10 +100,25 @@ migration. Parents with a confirmed email and complete profile can invite anothe
 parent by email from My profile. The server uses the existing SMTP configuration
 and the configured site URL (`/parent-join` must be allowed as an Auth redirect).
 New recipients verify their email through the link and supply their own name,
-phone and password; existing accounts retain their login. Only reciprocal email
-history is shown, with no access to each other's profiles, children or billing.
+phone and password; existing accounts retain their login. Only the other parent's
+email is shown, without granting access to their personal profile.
 Requests are limited to one per minute and five per 24 hours per sender, including
 failed sends. Invitations never add a teacher role or change an existing password.
+
+Then apply `supabase/migrations/20261204050000_shared_children.sql`. Invitations
+require explicit selection of children created by the inviter. The recipient must
+confirm the invitation after completing their own profile before any access is
+granted. Multiple parents may be invited, with independent child selections.
+Guardians share the same child, applications, enrollments, transport requests and
+per-child invoices, including invoice items, payments and checkout. The account
+that created the child controls sharing; shared guardians cannot forward access.
+Adding/editing a child offers each prior invited email independently; pending
+recipients receive access only after acceptance. Unchecking an email revokes that
+child immediately, and reopening an accepted invitation does not restore access.
+Personal profiles, private office messages and credit wallets are not shared;
+each guardian can apply only their own credit to a shared child's invoice.
+Mismatched invoice/application/enrollment child references fail closed. Sharing
+is enforced in database policies, atomic save RPCs and server checkout routes.
 
 Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
 contact migration to enable manual invitations and additive teacher membership.

@@ -16,8 +16,14 @@ export async function authenticatedUser(request, auth) {
   return error ? null : data.user
 }
 
-export function invoiceAmountDue(invoice, userId, applicationStatus) {
-  if (!invoice || invoice.parent_id !== userId) throw new Error('Invoice unavailable')
+export async function sharedInvoiceAccess(db, invoiceId, userId) {
+  const { data, error } = await db.rpc('invoice_access_for', { p_invoice: invoiceId, p_parent: userId })
+  if (error) throw new Error('暂时无法核对账单共享权限，请稍后重试')
+  return data === true
+}
+
+export function invoiceAmountDue(invoice, userId, applicationStatus, verifiedAccess = false) {
+  if (!invoice || (invoice.parent_id !== userId && !verifiedAccess)) throw new Error('Invoice unavailable')
   if (!['unpaid', 'partial'].includes(invoice.status)) throw new Error('Invoice is not payable')
   if (invoice.application_id && !['payment_open', 'invoiced', 'paid', 'enrolled'].includes(applicationStatus)) throw new Error('Payment is not open')
   const amount = invoice.total_cents - invoice.paid_cents

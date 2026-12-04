@@ -1,10 +1,10 @@
-export async function sendParentInvitation({ caller, mailer, email, siteUrl }) {
+export async function sendParentInvitation({ caller, mailer, email, studentIds, siteUrl }) {
   const redirect = new URL('/parent-join', siteUrl)
   if (!['http:', 'https:'].includes(redirect.protocol)) throw new Error('网站地址配置不正确')
-  const { data: invitation, error } = await caller.rpc('reserve_parent_invitation', { p_email: email })
+  const { data: invitation, error } = await caller.rpc('reserve_parent_invitation', { p_email: email, p_student_ids: studentIds })
   if (error) throw error
   // New accounts verify this email, then complete their own required profile.
-  // Existing accounts use the same login; no family data is linked or copied.
+  // Existing accounts retain their login. Access is granted only on acceptance.
   const { error: sendError } = await mailer.auth.signInWithOtp({
     email: invitation.email,
     options: { shouldCreateUser: true, emailRedirectTo: redirect.toString() }

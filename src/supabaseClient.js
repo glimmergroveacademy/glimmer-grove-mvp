@@ -44,7 +44,10 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('transport_destinations').select('*').order('school_name')
   ])
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
-  return role === 'parent' ? parentViewData(data, userId) : data
+  if (role !== 'parent') return data
+  const { data: studentIds, error: accessError } = await supabase.rpc('my_accessible_student_ids')
+  if (accessError) throw new Error('暂时无法核对孩子共享权限，请刷新后重试')
+  return parentViewData(data, userId, studentIds || [])
 }
 
 export async function sendPortalMessage({ parentId, body, senderRole }) {
@@ -112,10 +115,12 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
+  const { data: child, error: childError } = await supabase.from('students').select('parent_id').eq('id', studentId).single()
+  if (childError || !child) throw new Error('无法读取孩子资料')
   const { data, error } = await supabase
     .from('transport_requests')
     .insert({
-      parent_id: user.id,
+      parent_id: child.parent_id,
       student_id: studentId,
       school_name: schoolName,
       service_type: serviceType,
@@ -129,14 +134,14 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
   return data
 }
 
-export async function saveStudentProfile({ student }) {
+export async function saveStudentProfile({ student, sharedEmails = null }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
 
   const payload = {
-    parent_id: user.id,
+    id: student.id || '',
     full_name: student.fullName,
     grade: student.grade,
     birthdate: student.birthdate || null,
@@ -150,11 +155,7 @@ export async function saveStudentProfile({ student }) {
     notes: student.notes || ''
   }
 
-  const query = student.id
-    ? supabase.from('students').update(payload).eq('id', student.id).eq('parent_id', user.id)
-    : supabase.from('students').insert(payload)
-
-  const { data, error } = await query.select('*').single()
+  const { data, error } = await supabase.rpc('save_my_student', { p_student: payload, p_shared_emails: sharedEmails })
   if (error) throw error
   return data
 }
@@ -752,50 +753,12 @@ export async function submitParentApplication({ user, student, course, note, bus
   if (termError) throw termError
   if (!term) throw new Error('No active term found. Run supabase/seed.sql in Supabase SQL Editor first.')
 
-  let existingStudentQuery = supabase
-    .from('students')
-    .select('id')
-    .eq('parent_id', user.id)
-  existingStudentQuery = student.id
-    ? existingStudentQuery.eq('id', student.id)
-    : existingStudentQuery.eq('full_name', student.fullName)
-
-  const { data: existingStudent, error: existingStudentError } = await existingStudentQuery.maybeSingle()
+  if (!student.id) throw new Error('请先添加孩子档案，再提交申请')
+  const { data: allowed, error: accessError } = await supabase.rpc('can_manage_student', { p_student: student.id })
+  if (accessError || !allowed) throw new Error('您没有管理此孩子的权限，请刷新后重试')
+  const { data: existingStudent, error: existingStudentError } = await supabase.from('students').select('id,parent_id').eq('id', student.id).single()
   if (existingStudentError) throw existingStudentError
-
-  let studentId = existingStudent?.id
-  if (studentId) {
-    const { error: updateStudentError } = await supabase
-      .from('students')
-      .update({
-        full_name: student.fullName,
-        grade: student.grade,
-        birthdate: student.birthdate || null,
-        elementary_school: student.school || '',
-        allergies: student.allergies || '',
-        bus_service: Boolean(busService)
-      })
-      .eq('id', studentId)
-      .eq('parent_id', user.id)
-    if (updateStudentError) throw updateStudentError
-  } else {
-    const { data: newStudent, error: studentError } = await supabase
-      .from('students')
-      .insert({
-        parent_id: user.id,
-        full_name: student.fullName,
-        grade: student.grade,
-        birthdate: student.birthdate || null,
-        elementary_school: student.school || '',
-        allergies: student.allergies || '',
-        notes: student.notes || '',
-        bus_service: Boolean(busService)
-      })
-      .select('id')
-      .single()
-    if (studentError) throw studentError
-    studentId = newStudent.id
-  }
+  const studentId = existingStudent.id
 
   const { data: existingApplication, error: existingApplicationError } = await supabase
     .from('applications')
@@ -814,7 +777,7 @@ export async function submitParentApplication({ user, student, course, note, bus
     const { data: newApplication, error: applicationError } = await supabase
       .from('applications')
       .insert({
-        parent_id: user.id,
+        parent_id: existingStudent.parent_id,
         student_id: studentId,
         term_id: term.id,
         requested_bus_service: Boolean(busService),
@@ -834,7 +797,6 @@ export async function submitParentApplication({ user, student, course, note, bus
         updated_at: new Date().toISOString()
       })
       .eq('id', application.id)
-      .eq('parent_id', user.id)
       .select('id, status, created_at')
       .single()
     if (restoreError) throw restoreError

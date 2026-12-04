@@ -79,10 +79,11 @@ test('Mail failures are recorded, existing passwords remain unchanged, and profi
       return failure==='record' ? {error:new Error('record failed')} : {}
     }}
     const mailer={auth:{signInWithOtp:async args=>{calls.push({name:'mail',args});return failure==='mail'?{error:new Error('SMTP failed')}:{} }}}
-    const run=()=>sendParentInvitation({caller,mailer,email:'recipient@example.test',siteUrl:'https://school.example.test'})
+    const run=()=>sendParentInvitation({caller,mailer,email:'recipient@example.test',studentIds:['selected-child'],siteUrl:'https://school.example.test'})
     if (failure) await assert.rejects(run(), failure==='reserve'?/资料不完整/:failure==='mail'?/SMTP failed/:/记录更新失败/)
     else assert.deepEqual(await run(),{sent:true})
     assert.equal(calls.some(c=>c.name==='mail'),failure!=='reserve')
+    assert.deepEqual(calls[0].args,{p_email:'recipient@example.test',p_student_ids:['selected-child']})
     if (failure!=='reserve') {
       assert.deepEqual(calls[1].args,{email:'recipient@example.test',options:{shouldCreateUser:true,emailRedirectTo:'https://school.example.test/parent-join'}})
       assert.equal(calls[2].args.p_sent,failure!=='mail')

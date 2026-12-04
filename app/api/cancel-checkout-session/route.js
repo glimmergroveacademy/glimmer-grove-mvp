@@ -1,5 +1,5 @@
 import Stripe from 'stripe'
-import { billingClients, authenticatedUser, assertInvoiceCoursesActive } from '../../../src/server/billing.js'
+import { billingClients, authenticatedUser, assertInvoiceCoursesActive, sharedInvoiceAccess } from '../../../src/server/billing.js'
 
 export async function POST(request) {
   try {
@@ -10,7 +10,7 @@ export async function POST(request) {
     const { data: invoice, error } = await db.from('invoices').select('parent_id, application_id, enrollment_id, stripe_checkout_session_id').eq('id', invoiceId).maybeSingle()
     if (error) throw error
     const { data: profile } = await db.from('profiles').select('role').eq('id', user.id).single()
-    if (!invoice || (invoice.parent_id !== user.id && profile?.role !== 'admin')) return Response.json({ error: 'Invoice unavailable' }, { status: 403 })
+    if (!invoice || (profile?.role !== 'admin' && !await sharedInvoiceAccess(db, invoiceId, user.id))) return Response.json({ error: 'Invoice unavailable' }, { status: 403 })
     if (profile?.role !== 'admin') {
       try { await assertInvoiceCoursesActive(db, invoice) }
       catch (error) { return Response.json({ error: error.message }, { status: 403 }) }

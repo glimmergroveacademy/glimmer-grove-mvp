@@ -15,6 +15,8 @@ export default function ParentJoinPage() {
   const [confirmation, setConfirmation] = useState('')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('正在验证邀请链接…')
+  const [invitations, setInvitations] = useState([])
+  const [selectedInvitations, setSelectedInvitations] = useState([])
 
   useEffect(() => {
     let live = true
@@ -29,6 +31,7 @@ export default function ParentJoinPage() {
         const { data: profile, error: profileError } = await client.current.from('profiles').select('full_name,phone,parent_profile_completed_at').eq('id', data.user.id).maybeSingle()
         if (profileError) throw profileError
         if (live) {
+          setInvitations(invitations.filter(item => item.direction === 'received' && item.students?.length))
           setEmail(data.user.email)
           setName(profile?.full_name || data.user.user_metadata?.full_name || '')
           setPhone(profile?.phone || '')
@@ -47,6 +50,7 @@ export default function ParentJoinPage() {
     if (!ready || busy) return
     try {
       const values = parentProfileValues(name, phone)
+      if (invitations.some(item => !item.accepted_at) && !selectedInvitations.length) throw new Error('请选择您要接受的共享邀请')
       if (!existing && (password.length < 8 || password !== confirmation)) throw new Error('密码至少 8 位，两次输入需一致。')
       setBusy(true); setStatus('')
       if (!existing) {
@@ -55,6 +59,10 @@ export default function ParentJoinPage() {
       }
       const { error } = await client.current.rpc('update_my_parent_profile', { p_full_name: values.fullName, p_phone: values.phone })
       if (error) throw error
+      for (const id of selectedInvitations) {
+        const { error: acceptanceError } = await client.current.rpc('accept_parent_invitation', { p_id: id })
+        if (acceptanceError) throw acceptanceError
+      }
       window.location.assign('/')
     } catch (error) { setStatus(error.message || '保存失败，请稍后重试。'); setBusy(false) }
   }
@@ -62,15 +70,19 @@ export default function ParentJoinPage() {
   return <div className="auth-shell"><div className="auth-card">
     <h1>{existing ? '确认家长资料' : '完成家长注册'}</h1>
     <p>{email}</p>
-    <p>请填写您本人的姓名和电话。邀请仅保留双方邮箱记录，孩子、报名和账单分别管理。</p>
+    <p>请填写您本人的姓名和电话。接受后可共同管理所选孩子的资料、报名和账单；双方只显示对方邮箱。</p>
     {ready ? <form className="auth-form" onSubmit={complete}>
       <label>家长姓名（必填）<input required maxLength={200} autoComplete="name" value={name} onChange={event => setName(event.target.value)} /></label>
       <label>电话（必填）<input type="tel" required maxLength={60} autoComplete="tel" value={phone} onChange={event => setPhone(event.target.value)} /></label>
+      <fieldset className="sharing-options"><legend>确认接受共享邀请</legend>{invitations.map(item => <label key={item.id}>
+        {!item.accepted_at ? <input type="checkbox" checked={selectedInvitations.includes(item.id)} onChange={event => setSelectedInvitations(current => event.target.checked ? [...current,item.id] : current.filter(id => id !== item.id))} /> : null}
+        <span>{item.email} · {item.students.map(child => child.name).join('、')}{item.accepted_at ? '（已接受）' : ''}</span>
+      </label>)}</fieldset>
       {existing ? <p>您已有账号，继续使用原有登录方式。</p> : <>
         <label>设置密码<input type="password" required minLength={8} autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
         <label>确认密码<input type="password" required minLength={8} autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>
       </>}
-      <button className="button primary wide" disabled={busy}>{busy ? '正在保存…' : '保存并进入家长端'}</button>
+      <button className="button primary wide" disabled={busy}>{busy ? '正在保存…' : '保存资料并确认共享'}</button>
     </form> : null}
     {status ? <p role="status">{status}</p> : null}
     <a className="text-button auth-toggle" href="/">返回首页</a>
