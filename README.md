@@ -2,11 +2,11 @@
 
 A responsive, installable web-app prototype for 拾光中文学校 / Glimmer Grove Academy.
 
-Production: https://glimmer-grove-mvp-azure.vercel.app
+Production: https://glimmer-grove-mvp.vercel.app
 Repository: https://github.com/glimmergroveacademy/glimmer-grove-mvp
 
-The earlier `glimmer-grove-mvp.vercel.app` address belongs to the previous
-deployment and is not an alias of the current `glimmergroveacademy` project.
+The original `glimmer-grove-mvp.vercel.app` address is now assigned to the
+current `glimmergroveacademy/glimmer-grove-mvp` Vercel project.
 
 ## Included flows
 
@@ -95,8 +95,8 @@ https://your-vercel-domain.vercel.app/api/stripe-webhook
 3. Create a private Storage bucket for class media and homework files.
 4. Copy `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` into Vercel.
 5. Copy `SUPABASE_SERVICE_ROLE_KEY` into Vercel only as a server-side secret.
-6. Set `NEXT_PUBLIC_SITE_URL=https://glimmer-grove-mvp-azure.vercel.app` in Vercel.
-7. In Supabase Auth URL Configuration, set Site URL to `https://glimmer-grove-mvp-azure.vercel.app` and add `https://glimmer-grove-mvp-azure.vercel.app/reset-password` to Redirect URLs.
+6. Set `NEXT_PUBLIC_SITE_URL=https://glimmer-grove-mvp.vercel.app` in Vercel.
+7. In Supabase Auth URL Configuration, set Site URL to `https://glimmer-grove-mvp.vercel.app` and add `https://glimmer-grove-mvp.vercel.app/reset-password` to Redirect URLs.
 8. Create the first admin user in Supabase Auth, then update `public.profiles.role` to `admin`.
 9. Keep `PAYMENT_MODE=zelle` until Stripe is configured and tested.
 

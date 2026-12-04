@@ -71,3 +71,16 @@
 .monthly-billing-list{min-width:0}
 .billing-reminder{flex-wrap:wrap}
 @media(max-width:650px){.form-grid{grid-template-columns:1fr}.monthly-billing-list{width:100%}.modal-actions{flex-wrap:wrap}}
+
+.course-grid{grid-template-columns:minmax(0,1fr);gap:16px}
+.course-card{min-width:0}
+.course-cover{height:88px}
+.course-cover>span{font-size:36px}
+.course-body{padding:16px 16px 24px}
+.course-body h2{font-size:19px;overflow-wrap:anywhere}
+.course-body p{min-height:0;overflow-wrap:anywhere}
+.course-body ul{gap:8px 12px;padding:10px 0}
+.course-body li{min-width:0;overflow-wrap:anywhere}
+.course-footer strong{font-size:20px}
+@media(min-width:651px){.course-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1200px){.course-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
