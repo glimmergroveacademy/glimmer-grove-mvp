@@ -85,7 +85,9 @@ create table public.teachers (
   id uuid primary key default gen_random_uuid(),
   profile_id uuid unique references public.profiles(id) on delete set null,
   full_name text not null,
-  email text not null default '',
+  email text not null default '' constraint teachers_email_required check (length(trim(email)) > 0),
+  phone text constraint teachers_phone_required check (phone is not null and length(trim(phone)) > 0),
+  wechat text not null default '',
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -96,6 +98,7 @@ create table public.courses (
   term_id uuid not null references public.terms(id) on delete restrict,
   title text not null,
   category text not null,
+  deleted_at timestamptz,
   eligible_grades text[] not null default '{}',
   teacher_id uuid references public.teachers(id) on delete set null,
   teacher_name text not null default 'TBD',
@@ -158,11 +161,24 @@ create table public.application_notes (
   created_at timestamptz not null default now()
 );
 
+create table public.transport_destinations (
+  id uuid primary key default gen_random_uuid(),
+  term_id uuid not null references public.terms(id) on delete restrict,
+  school_name text not null check (length(trim(school_name)) > 0),
+  semester_fee_cents integer not null check (semester_fee_cents >= 0),
+  monthly_fee_cents integer check (monthly_fee_cents >= 0),
+  created_at timestamptz not null default now()
+);
+alter table public.transport_destinations enable row level security;
+
 create table public.transport_requests (
   id uuid primary key default gen_random_uuid(),
   parent_id uuid not null references public.profiles(id) on delete cascade,
   student_id uuid not null references public.students(id) on delete cascade,
   school_name text not null,
+  destination_id uuid references public.transport_destinations(id) on delete restrict,
+  semester_fee_cents integer check (semester_fee_cents >= 0),
+  monthly_fee_cents integer check (monthly_fee_cents >= 0),
   service_type text not null,
   schedule_note text not null default '',
   seat_requirement text check (seat_requirement in ('carseat', 'booster', 'no_need')),

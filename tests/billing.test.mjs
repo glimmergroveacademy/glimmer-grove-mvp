@@ -1,8 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { authenticatedUser, invoiceAmountDue } from '../src/server/billing.js'
+import { authenticatedUser, invoiceAmountDue, assertInvoiceCoursesActive } from '../src/server/billing.js'
 
 const invoice = { parent_id: 'parent-1', application_id: 'app-1', status: 'partial', total_cents: 42000, paid_cents: 12000 }
+test('Payment server rejects deleted course invoices and fails closed on lookup errors', async () => {
+  const mock = (response) => ({ from: () => ({select: () => ({eq: () => ({...response, then: (resolve) => Promise.resolve(response).then(resolve), maybeSingle: async () => response})})}) })
+  await assertInvoiceCoursesActive(mock({data:[{courses:{status:'open',deleted_at:null}}]}),invoice)
+  await assert.rejects(assertInvoiceCoursesActive(mock({data:[{courses:{status:'deleted'}}]}),invoice), /付款操作已关闭/)
+  await assert.rejects(assertInvoiceCoursesActive(mock({data:{courses:{deleted_at:'2026-12-04'}}}),{enrollment_id:'e1'}), /付款操作已关闭/)
+  await assert.rejects(assertInvoiceCoursesActive(mock({error:{message:'offline'}}),invoice), /无法核验/)
+})
 test('Checkout uses the remaining invoice balance', () => {
   assert.equal(invoiceAmountDue(invoice, 'parent-1', 'enrolled'), 30000)
 })

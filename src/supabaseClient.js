@@ -1,6 +1,8 @@
 import { config, isProductionConnected } from './config.js'
 import { createClient } from '@supabase/supabase-js'
 import { coursePricing, parseTuition, courseTuitionCents } from './coursePricing.js'
+import { transportPricing, transportCharge } from './transportPricing.js'
+import { parentViewData } from './portalRoles.js'
 
 let client
 const REGISTRATION_FEE_CENTS = 5000
@@ -14,7 +16,7 @@ export async function getSupabase() {
   return client
 }
 
-export async function loadPortalData() {
+export async function loadPortalData({ role, userId } = {}) {
   const supabase = await getSupabase()
   if (!supabase) return null
 
@@ -36,11 +38,15 @@ export async function loadPortalData() {
     supabase.from('course_messages').select('*, courses(id, title, category, teacher_id), sender:profiles!course_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
 
-  const creditResult = await supabase.from('family_credit_ledger').select('*').order('created_at', { ascending: false })
-  return { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
+  const [creditResult, destinationResult] = await Promise.all([
+    supabase.from('family_credit_ledger').select('*').order('created_at', { ascending: false }),
+    supabase.from('transport_destinations').select('*').order('school_name')
+  ])
+  const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
+  return role === 'parent' ? parentViewData(data, userId) : data
 }
 
-export async function sendPortalMessage({ parentId, body }) {
+export async function sendPortalMessage({ parentId, body, senderRole }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录账号')
@@ -58,7 +64,7 @@ export async function sendPortalMessage({ parentId, body }) {
     .insert({
       parent_id: profile.role === 'admin' ? parentId : user.id,
       sender_id: user.id,
-      sender_role: profile.role,
+      sender_role: senderRole || profile.role,
       body
     })
     .select('id')
@@ -67,7 +73,7 @@ export async function sendPortalMessage({ parentId, body }) {
   return data
 }
 
-export async function sendCourseMessage({ courseId, body }) {
+export async function sendCourseMessage({ courseId, body, senderRole }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录账号')
@@ -85,7 +91,7 @@ export async function sendCourseMessage({ courseId, body }) {
     .insert({
       course_id: courseId,
       sender_id: user.id,
-      sender_role: profile.role,
+      sender_role: senderRole || profile.role,
       body
     })
     .select('id')
@@ -94,7 +100,14 @@ export async function sendCourseMessage({ courseId, body }) {
   return data
 }
 
-export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '', seatRequirement }) {
+export async function saveTransportDestination(destination) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.from('transport_destinations').insert(destination).select().single()
+  if (error) throw error
+  return data
+}
+
+export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '', seatRequirement, destinationId }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
@@ -105,6 +118,7 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
       student_id: studentId,
       school_name: schoolName,
       service_type: serviceType,
+      destination_id: destinationId || null,
       seat_requirement: seatRequirement,
       schedule_note: scheduleNote
     })
@@ -159,17 +173,15 @@ export async function updateTransportRequestStatus({ requestId, status }) {
   return data
 }
 
-export async function saveTeacher({ fullName, email, active = true }) {
+export async function saveTeacher({ id, fullName, email, phone, wechat, active = true }) {
+  if (!email?.trim()) throw new Error('请填写老师邮箱')
+  if (!phone?.trim()) throw new Error('请填写老师电话')
   const supabase = await getSupabase()
-  const { data, error } = await supabase
-    .from('teachers')
-    .insert({
-      full_name: fullName,
-      email: email || '',
-      active: Boolean(active)
-    })
-    .select('*')
-    .single()
+  const payload = { full_name: fullName, email: email.trim(), phone: phone.trim(), wechat: wechat?.trim() || '', active: Boolean(active) }
+  const query = id
+    ? supabase.from('teachers').update(payload).eq('id', id)
+    : supabase.from('teachers').insert(payload)
+  const { data, error } = await query.select('*').single()
   if (error) throw error
   return data
 }
@@ -267,6 +279,23 @@ export async function saveCourse(course) {
   return data
 }
 
+export async function courseDeletionSummary(courseId) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.rpc('course_deletion_summary', { p_course_id: courseId })
+  if (error) throw error
+  return data
+}
+
+export async function confirmCourseDeletion(summary, title) {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.rpc('confirm_course_deletion', {
+    p_course_id: summary.id, p_title: title,
+    p_enrolled_count: summary.enrolledCount, p_applicant_count: summary.applicantCount
+  })
+  if (error) throw error
+  return data
+}
+
 export async function updateApplicationStatus({ applicationId, status }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()
@@ -334,14 +363,15 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
 
   const { data: transportRequests, error: transportError } = await supabase
     .from('transport_requests')
-    .select('school_name, schedule_note, status')
+    .select('school_name, schedule_note, status, semester_fee_cents, monthly_fee_cents')
     .eq('student_id', application.student_id)
     .in('status', ['approved', 'active'])
   if (transportError) throw transportError
 
   const courseChoices = application.application_course_choices || []
+  if (courseChoices.some((choice) => choice.courses?.deleted_at || choice.courses?.status === 'deleted')) throw new Error('申请包含已删除课程，请先联系学校处理')
   const billingMonths = Number(application.terms?.billing_months || SEMESTER_MONTHS)
-  const monthlyAllowed = courseChoices.some((choice) => choice.courses && coursePricing(choice.courses, billingMonths).monthly != null) || Boolean(transportRequests?.[0])
+  const monthlyAllowed = courseChoices.some((choice) => choice.courses && coursePricing(choice.courses, billingMonths).monthly != null) || (transportRequests?.[0] && transportPricing(transportRequests[0]).monthly != null)
   if (plan === 'monthly' && !monthlyAllowed) {
     throw new Error('这个申请不支持月付：课程未设置月费，也没有已批准的接送服务')
   }
@@ -525,16 +555,11 @@ async function insertInvoiceItems(supabase, invoiceId, items) {
 }
 
 function transportInvoiceItem(request, plan) {
-  if (!request?.schedule_note) return null
-  const note = request.schedule_note
-  const semesterMatch = note.match(/\$(\d+(?:\.\d+)?)\s*Full Semester/i)
-  const monthlyMatch = note.match(/\$(\d+(?:\.\d+)?)\s*per Month/i)
-  const amount = plan === 'monthly'
-    ? Number(monthlyMatch?.[1] || 0)
-    : Number(semesterMatch?.[1] || 0)
+  if (!request) return null
+  const amount = transportCharge(request, plan)
   if (!amount) return null
   return {
-    description: `${request.school_name || 'Transport'} ${plan === 'monthly' ? 'monthly transport' : 'semester transport'}`,
+    description: `${request.school_name || 'Transport'} ${plan === 'monthly' && transportPricing(request).monthly != null ? 'monthly transport' : 'semester transport'}`,
     amount_cents: Math.round(amount * 100)
   }
 }
@@ -557,7 +582,7 @@ export async function ensureCurrentUserProfile(user) {
     .eq('id', user.id)
     .maybeSingle()
   if (error) throw error
-  if (profile) return profile
+  if (profile) return { ...profile, ...await getPortalAccess() }
 
   await ensureParentProfile({
     user,
@@ -569,8 +594,16 @@ export async function ensureCurrentUserProfile(user) {
     id: user.id,
     role: 'parent',
     full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Parent',
-    phone: user.user_metadata?.phone || ''
+    phone: user.user_metadata?.phone || '',
+    ...await getPortalAccess()
   }
+}
+
+export async function getPortalAccess() {
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.rpc('portal_access')
+  if (error) throw new Error('暂时无法读取账号身份，请确认老师邀请的数据库更新已完成')
+  return data
 }
 
 export async function signInParent(email, password) {
@@ -638,17 +671,21 @@ export async function signOutParent() {
 export async function ensureParentProfile({ user, fullName, phone }) {
   const supabase = await getSupabase()
   const fallbackName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Parent'
-  const { error } = await supabase.from('profiles').upsert({
-    id: user.id,
-    role: 'parent',
+  const { data: existing, error: lookupError } = await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle()
+  if (lookupError) throw lookupError
+  const payload = {
     full_name: fullName || fallbackName,
     email: user.email || '',
     phone: phone || user.user_metadata?.phone || ''
-  })
+  }
+  const { error } = existing
+    ? await supabase.from('profiles').update(payload).eq('id', user.id)
+    : await supabase.from('profiles').insert({ id: user.id, role: 'parent', ...payload })
   if (error) throw error
 }
 
 export async function submitParentApplication({ user, student, course, note, busService, includeBookFee }) {
+  if (course.deletedAt || course.deleted_at || course.status === 'deleted') throw new Error('课程已删除，无法申请')
   const supabase = await getSupabase()
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
 

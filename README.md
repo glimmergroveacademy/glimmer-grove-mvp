@@ -41,6 +41,49 @@ and is never multiplied by the term length.
 
 ## Run locally
 
+Before using course deletion with a connected Supabase project, apply
+`supabase/migrations/20261204010000_course_deletion.sql`. Only admins can preview live
+registration counts and confirm deletion with the exact stored course title.
+The confirmation checks counts again before marking the course deleted. Deleted
+courses cannot be edited or restored through the site, and are excluded from
+catalogs, new applications, course copying, active teacher lists and channels.
+Applications, enrollments, messages and financial history remain intact.
+Admins can include deleted courses using the unchecked-by-default checkbox beside
+the term selector. The enrollment summary shows open/closed/deleted status;
+deleted cards only show a red deleted badge. Database guards block parent and
+teacher writes, including messaging, homework, registration and payment actions.
+An active card checkout must be cancelled before marking a course deleted.
+
+Apply `supabase/migrations/20261204010400_transport_destinations.sql` for admin-managed
+transport destinations by term. Semester fees are required; monthly fees are
+optional. Seat type is chosen by the parent when applying for transport and is
+required, with no preselected value. New requests snapshot destination pricing, so later
+destination changes do not change historical charges. Legacy requests retain
+their captured prices.
+
+Apply `supabase/migrations/20261204010200_teacher_contact_details.sql` when publishing
+teacher editing. Admins can change name, email, phone, WeChat and active status.
+Email and phone are required on creation and edits; WeChat is optional. Existing
+teacher records remain intact and require missing contact details when next edited.
+
+Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
+contact migration to enable manual invitations and additive teacher membership.
+Creating or editing a teacher never sends email. Admins use Send invitation or
+Resend invitation, with a one-minute cooldown. The server verifies admin access
+before requesting an email authentication link; sending requires the public
+Supabase settings and `NEXT_PUBLIC_SITE_URL`, with no service key in the browser.
+
+Before publishing, add `https://<production-domain>/teacher-activate` to Supabase
+Auth redirect URLs (query parameters must be supported) and keep ConfirmationURL
+in the email template so the email contains a clickable activation link. New
+teachers set their own password; an existing parent can keep their login method.
+The verified recipient accepts the latest invitation to bind teacher membership.
+Parent profiles, passwords, children, applications and invoices are not replaced.
+The role selector switches interfaces; parent views include only their family.
+Changing a teacher email or deactivating a teacher revokes the teacher binding;
+re-enabling requires a new invitation. Invitation tests mock email delivery and
+never send real emails.
+
 ```bash
 npm install
 npm run dev

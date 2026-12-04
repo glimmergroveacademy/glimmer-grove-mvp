@@ -84,3 +84,20 @@
 .course-footer strong{font-size:20px}
 @media(min-width:651px){.course-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:1200px){.course-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.course-danger-zone{border-top:1px solid var(--line);margin-top:16px;padding-top:20px}
+.course-delete-name{font-weight:700;overflow-wrap:anywhere;white-space:pre-wrap}
+.course-delete-warning,#course-delete-error{color:#963e2c;background:#fff0e9;border-radius:10px;padding:12px;line-height:1.7}
+#course-delete-modal .modal-actions{padding:16px 0 0;flex-wrap:wrap}
+.course-danger-zone .button.danger,#course-delete-modal .button.danger{background:#a34532;color:#fff}
+.course-danger-zone .button.danger:hover,#course-delete-modal .button.danger:hover{background:#843322}
+#course-delete-modal .button:disabled{opacity:.45;cursor:not-allowed}
+.catalog-term-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;margin-bottom:18px}
+.catalog-term-controls .term-select{margin:0}
+.deleted-course-toggle{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--green)}
+.deleted-course-toggle input{width:18px;height:18px;accent-color:var(--green)}
+.status.deleted{background:#fde5df;color:#a33324}
+.course-readonly-notice{background:#f8ede6;border-radius:10px;padding:12px;color:#84432e;line-height:1.7}
+.portal-role-switch{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--green);white-space:nowrap}
+.portal-role-switch select{width:100px;height:36px;font-size:12px}
+[data-teacher-invite]:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:650px){.portal-role-switch{font-size:0}.portal-role-switch select{font-size:12px;width:90px}.top-actions{gap:6px}}

@@ -24,3 +24,20 @@ export function invoiceAmountDue(invoice, userId, applicationStatus) {
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invoice has no amount due')
   return amount
 }
+
+export async function assertInvoiceCoursesActive(db, invoice) {
+  const courses = []
+  if (invoice.application_id) {
+    const { data, error } = await db.from('application_course_choices').select('courses(deleted_at,status)').eq('application_id', invoice.application_id)
+    if (error) throw new Error('暂时无法核验课程状态，请稍后重试')
+    courses.push(...(data || []).map((choice) => choice.courses))
+  }
+  if (invoice.enrollment_id) {
+    const { data, error } = await db.from('enrollments').select('courses(deleted_at,status)').eq('id', invoice.enrollment_id).maybeSingle()
+    if (error) throw new Error('暂时无法核验课程状态，请稍后重试')
+    if (data) courses.push(data.courses)
+  }
+  if (courses.some((course) => !course || course.deleted_at || course.status === 'deleted')) {
+    throw new Error('相关课程已标记为已删除，付款操作已关闭')
+  }
+}

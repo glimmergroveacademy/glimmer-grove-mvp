@@ -2,11 +2,17 @@ import { config, isProductionConnected } from './src/config.js'
 import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/courseSchedule.js'
 import { coursePricing, parseTuition } from './src/coursePricing.js'
 import { copyableTermIds } from './src/courseCopy.js'
+import { createCourseComparator, compareCourseGrades } from './src/courseSorting.js'
+import { transportPricing, transportCharge } from './src/transportPricing.js'
+import { accountRoles } from './src/portalRoles.js'
 import {
   ensureCurrentUserProfile,
   getAuthState,
+  getPortalAccess,
   loadPortalData,
   saveCourse,
+  courseDeletionSummary,
+  confirmCourseDeletion,
   saveStudentProfile,
   saveTeacher,
   saveTerm,
@@ -19,6 +25,7 @@ import {
   finalizeEnrollmentForApplication,
   openPaymentForApplication,
   saveTransportRequest,
+  saveTransportDestination,
   sendCourseMessage,
   sendPortalMessage,
   submitParentApplication,
@@ -49,6 +56,7 @@ const initialPage = urlPage || config.defaultPage || (initialRole === 'admin' ? 
 
 const S = {
   role: initialRole,
+  roles: initialRole === 'teacher' ? ['teacher', 'parent'] : [initialRole],
   page: initialPage,
   thread: '',
   termFilter: 'all',
@@ -56,12 +64,12 @@ const S = {
   applicationStudentId: '',
   courseStudentFilter: '',
   catalogFilters: {
-    courses: { category: '', grade: '', query: '', sort: 'default' },
-    camp: { category: '', grade: '', query: '', sort: 'default' }
+    courses: { category: '', grade: '', query: '', sort: 'default', showDeleted: false },
+    camp: { category: '', grade: '', query: '', sort: 'default', showDeleted: false }
   },
   enrollmentFilters: {
-    courses: { name: '', grade: '', sort: 'name-asc' },
-    camp: { name: '', grade: '', sort: 'name-asc' }
+    courses: { name: '', grade: '', sort: 'default' },
+    camp: { name: '', grade: '', sort: 'default' }
   },
   transportStudentId: '',
   authMode: 'login',
@@ -77,6 +85,8 @@ const S = {
   creditError: '',
   enrollments: [],
   transportRequests: [],
+  transportDestinations: [],
+  destinationError: '',
   homework: weeklyHomework,
   portalMessages: [],
   students: [],
@@ -155,7 +165,7 @@ const createDemoParentUser = ({ email, fullName, phone }) => ({
 const demoStorageKey = 'glimmer-grove-demo-state-v10'
 const legacyDemoStorageKeys = ['glimmer-grove-demo-state-v1', 'glimmer-grove-demo-state-v2', 'glimmer-grove-demo-state-v3', 'glimmer-grove-demo-state-v4', 'glimmer-grove-demo-state-v5', 'glimmer-grove-demo-state-v6', 'glimmer-grove-demo-state-v7', 'glimmer-grove-demo-state-v8', 'glimmer-grove-demo-state-v9']
 const previousDemoStorageKey = ''
-const demoStateFields = ['students', 'applications', 'transportRequests', 'invoices', 'enrolled', 'payments', 'enrollments', 'messages', 'homework', 'terms', 'credits', 'profiles']
+const demoStateFields = ['students', 'teachers', 'applications', 'transportRequests', 'transportDestinations', 'invoices', 'enrolled', 'payments', 'enrollments', 'messages', 'homework', 'terms', 'credits', 'profiles']
 
 function loadDemoState() {
   if (isProductionConnected) return
@@ -221,6 +231,7 @@ const root = $('#root')
 const modeLabel = () => isProductionConnected ? 'Supabase connected' : 'Demo data'
 const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : config.paymentMode === 'zelle' ? 'QuickPay / Zelle manual confirmation' : 'Demo checkout'
 const courseById = (id) => courses.find((course) => course.id === id)
+const courseIsDeleted = (course) => Boolean(course?.deletedAt || course?.deleted_at || course?.status === 'deleted')
 const isCamp = (course) => String(course?.cat || '').toLowerCase() === 'camp'
 const catalogKey = () => S.page === 'camp' ? 'camp' : 'courses'
 const catalogFilters = () => S.catalogFilters[catalogKey()]
@@ -284,23 +295,24 @@ const inferredPaymentPlan = (app) => app.paymentPlan || (S.invoices.find((invoic
 const paymentPlanLabel = (app) => inferredPaymentPlan(app) === 'monthly' ? 'M' : inferredPaymentPlan(app) === 'semester' ? 'Full' : ''
 const courseEligibleGrades = (course = {}) => [...new Set((course.eligibleGrades || []).map(normalizeGradeLabel).filter(Boolean))]
 const courseFitsStudent = (course, student) => !courseEligibleGrades(course).length || courseEligibleGrades(course).includes(normalizeGradeLabel(student?.grade))
-const courseAllowsMonthly = (course) => Boolean(course) && coursePricing(course).monthly != null
+const courseAllowsMonthly = (course) => Boolean(course) && !courseIsDeleted(course) && coursePricing(course).monthly != null
 const courseSemesterTuition = (course, months = course?.billingMonths || 4.5) => coursePricing(course || {}, months).semester
 const courseMonthlyTuition = (course) => coursePricing(course || {}).monthly ?? 0
-const courseStatus = (course = {}) => String(course.status || 'open').toLowerCase()
-const activeTransportForStudent = (studentId) => S.transportRequests.find((request) => request.studentId === studentId && ['approved', 'active'].includes(request.status))
-const transportAmountForSchool = (schoolName, plan) => {
-  const note = transportPriceForSchool(schoolName)
-  const monthly = Number(note.match(/\$(\d+(?:\.\d+)?)\s*per Month/i)?.[1] || 0)
-  const semester = Number(note.match(/\$(\d+(?:\.\d+)?)\s*Full Semester/i)?.[1] || 0)
-  return plan === 'monthly' ? monthly : semester
+const courseStatus = (course = {}) => courseIsDeleted(course) ? 'deleted' : String(course.status || 'open').toLowerCase()
+const applicationHasDeletedCourse = (app) => Boolean(app?.courseIds?.some((id) => courseIsDeleted(courseById(id))))
+const invoiceHasDeletedCourse = (invoice) => {
+  if (!invoice) return false
+  const appIds = invoice.applicationIds || [invoice.applicationId]
+  return S.applications.some((app) => appIds.includes(app.id) && applicationHasDeletedCourse(app))
+    || S.enrollments.some((item) => item.id === invoice.enrollmentId && courseIsDeleted(courseById(item.courseId)))
 }
+const activeTransportForStudent = (studentId) => S.transportRequests.find((request) => request.studentId === studentId && ['approved', 'active'].includes(request.status))
 const termBillingMonths = (termId) => {
   const term = S.terms.find((item) => item.id === termId)
   return Number(term?.billing_months || term?.billingMonths || 4.5)
 }
 const applicationBillingMonths = (app) => Number(app?.billingMonths || termBillingMonths(app?.termId) || 4.5)
-const applicationAllowsMonthly = (app) => app.courseIds.some((courseId) => courseAllowsMonthly(courseById(courseId))) || Boolean(activeTransportForStudent(app.studentId))
+const applicationAllowsMonthly = (app) => app.courseIds.some((courseId) => courseAllowsMonthly(courseById(courseId))) || transportPricing(activeTransportForStudent(app.studentId) || {}).monthly != null
 const invoiceForApplication = (app) => S.invoices.find((invoice) => invoice.applicationId === app?.id || invoice.applicationIds?.includes(app?.id))
 const invoicePaidForApplication = (app) => {
   const invoice = invoiceForApplication(app)
@@ -360,7 +372,7 @@ const monthlyRecurringAmount = (app) => {
     return sum + (courseAllowsMonthly(course) ? courseMonthlyTuition(course) : 0)
   }, 0)
   const transport = activeTransportForStudent(app.studentId)
-  return courseTotal + (transport ? transportAmountForSchool(transport.schoolName, 'monthly') : 0)
+  return courseTotal + (transport ? (transportPricing(transport).monthly ?? 0) : 0)
 }
 const estimatedMonthlyAmount = (app) => {
   const invoice = S.invoices.find((item) => (
@@ -408,7 +420,7 @@ const adminMonthlyTuitionRows = () => S.applications
     return [app.parent || '家长', app.student, monthlyItems.join('<br>') || '月付项目', usd(amount), invoice?.id || '未生成', status]
   })
   .filter((row) => row[3] !== usd(0))
-const appReadyForBilling = (app) => ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app)
+const appReadyForBilling = (app) => ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app) && !app.courseIds.some((id) => courseIsDeleted(courseById(id)))
 const transportReadyForBilling = (request) => ['pending', 'approved', 'active'].includes(request.status) && !transportInvoiceForRequest(request)
 const preferredBillingPlan = (app) => applicationPaymentPreference(app) === '按月支付' && applicationAllowsMonthly(app) ? 'monthly' : 'semester'
 const appInvoiceItems = (app, plan = preferredBillingPlan(app)) => {
@@ -426,7 +438,7 @@ const appInvoiceItems = (app, plan = preferredBillingPlan(app)) => {
   }
   return items
 }
-const transportInvoiceItem = (request, plan) => ({ description: `${request.student} 接送服务 ${plan === 'monthly' ? 'monthly transport' : 'semester transport'}`, amount: transportAmountForSchool(request.schoolName, plan) })
+const transportInvoiceItem = (request, plan) => ({ description: `${request.student} 接送服务 ${plan === 'monthly' && transportPricing(request).monthly != null ? 'monthly transport' : 'semester transport'}`, amount: transportCharge(request, plan) })
 const combinedBillingGroups = () => {
   const groups = new Map()
   S.applications.filter(appReadyForBilling).forEach((app) => {
@@ -436,7 +448,7 @@ const combinedBillingGroups = () => {
     groups.get(key).apps.push(app)
   })
   S.transportRequests.filter(transportReadyForBilling).forEach((request) => {
-    const plan = 'monthly'
+    const plan = transportPricing(request).monthly != null ? 'monthly' : 'semester'
     const key = `${request.parentId || request.parent}:${request.studentId}:${plan}`
     if (!groups.has(key)) groups.set(key, { key, parentId: request.parentId, parent: request.parent, studentId: request.studentId, student: request.student, plan, apps: [], transports: [] })
     groups.get(key).transports.push(request)
@@ -478,11 +490,12 @@ const adminStatusLabel = (app) => {
   const plan = ['payment_open', 'invoiced', 'paid'].includes(app.status) ? paymentPlanLabel(app) : ''
   return [`${label}${plan ? `(${plan})` : ''}`, labelClass]
 }
-const canParentPay = (app) => ['payment_open', 'invoiced'].includes(app.status)
+const canParentPay = (app) => !applicationHasDeletedCourse(app) && ['payment_open', 'invoiced'].includes(app.status)
 const parentSchoolStatus = (app) => {
   return parentAppLabel(app.status)[0]
 }
 const parentApplicationNote = (app) => {
+  if (applicationHasDeletedCourse(app)) return '相关课程已标记为已删除，此申请仅供查看历史记录。'
   if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '付款已确认，等待学校最终确认入班。'
   if (app.status === 'submitted') return '申请已提交，等待学校审核。'
   if (app.status === 'under_review') return '学校正在审核申请，如需补充信息会主动联系你。'
@@ -494,6 +507,7 @@ const parentApplicationNote = (app) => {
   return '申请已提交。学校会在有更新时通知你。'
 }
 const parentNextAction = (app) => {
+  if (applicationHasDeletedCourse(app)) return '相关课程已删除，当前仅可查看历史记录。'
   if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '下一步：等待学校确认入班'
   if (canParentPay(app)) return '下一步：完成付款'
   if (['paid', 'enrolled'].includes(app.status)) return '下一步：等待开课通知'
@@ -528,22 +542,30 @@ const activeParentName = () => S.user?.user_metadata?.full_name || S.user?.email
 const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 const defaultPageForRole = (role) => role === 'admin' ? 'admin' : role === 'teacher' ? 'teacher' : 'home'
 
+function applyPortalIdentity(profile, preserveRole = false) {
+  S.roles = accountRoles(profile)
+  if (!preserveRole || !S.roles.includes(S.role)) {
+    S.role = profile.defaultRole || S.roles[0] || 'parent'
+    S.page = defaultPageForRole(S.role)
+  }
+}
+
 function applyLocalRouteOverride({ includePage = false } = {}) {
   if (!routeOverrideAllowed) return
   const params = new URLSearchParams(window.location.search)
   const nextRole = params.get('role')
   const nextPage = params.get('page')
-  if (['parent', 'teacher', 'admin'].includes(nextRole)) S.role = nextRole
+  if (['parent', 'teacher', 'admin'].includes(nextRole) && (!isProductionConnected || S.roles.includes(nextRole))) S.role = nextRole
   if (includePage && nextPage) S.page = nextPage
 }
-const currentTeacher = () => S.teachers.find((teacher) => teacher.profile_id === S.user?.id || teacher.email?.toLowerCase() === S.user?.email?.toLowerCase())
+const currentTeacher = () => S.teachers.find((teacher) => teacher.active && (S.user?.id && teacher.profile_id === S.user.id || !isProductionConnected && S.user?.email && teacher.email?.toLowerCase() === S.user.email.toLowerCase()))
 const teacherCourses = () => {
   const teacher = currentTeacher()
-  return teacher ? courses.filter((course) => course.teacherId === teacher.id) : []
+  return teacher ? courses.filter((course) => !courseIsDeleted(course) && course.teacherId === teacher.id) : []
 }
 const teacherEnrollments = () => {
   const teacher = currentTeacher()
-  return teacher ? S.enrollments.filter((enrollment) => enrollment.teacherId === teacher.id) : []
+  return teacher ? S.enrollments.filter((enrollment) => enrollment.teacherId === teacher.id && !courseIsDeleted(courseById(enrollment.courseId))) : []
 }
 const adminMessageThreadId = (parentId = S.user?.id || 'demo-parent') => `admin:${parentId}`
 const schoolSenderNames = ['学校管理员', '招生办公室', 'Office']
@@ -584,7 +606,7 @@ const messageThreads = () => {
   const courseThreads = (S.role === 'admin' ? courses : S.role === 'teacher' ? teacherCourses() : (() => {
     const ids = [...new Set(parentApplications().flatMap((app) => app.courseIds))]
     return ids.map(courseById).filter(Boolean)
-  })()).filter(courseInCurrentTerm).map((course) => ({
+  })()).filter((course) => !courseIsDeleted(course) && courseInCurrentTerm(course)).map((course) => ({
     id: `course:${course.id}`,
     type: 'course',
     title: courseDisplayTitle(course),
@@ -594,7 +616,7 @@ const messageThreads = () => {
   }))
   if (S.role === 'teacher') return courseThreads
   if (S.role === 'admin') {
-    const parentProfiles = S.profiles.filter((profile) => profile.role === 'parent')
+    const parentProfiles = S.profiles.filter((profile) => ['parent', 'teacher'].includes(profile.role))
     const parentIds = [...new Set([
       ...parentProfiles.map((profile) => profile.id),
       ...S.students.map((student) => student.parentId).filter(Boolean),
@@ -628,11 +650,12 @@ const filteredApplications = () => S.applications.filter(termMatches)
 const availableTerms = () => S.terms.length ? S.terms : [{ id: 'demo-fall-2026', name: '2026 秋季学期' }]
 const activeTerm = () => availableTerms().find((term) => (term.status || 'active') === 'active') || availableTerms()[0]
 const termDisplayName = (term = activeTerm()) => term?.name || [term?.year, term?.season].filter(Boolean).join(' ') || '当前学期'
-const termSelector = () => {
+const termSelector = ({ deletedToggle = false } = {}) => {
   if (S.role !== 'admin') return ''
   const terms = availableTerms()
   const options = ['<option value="all">全部学期</option>'].concat(terms.map((term) => `<option value="${term.id}" ${S.termFilter === term.id ? 'selected' : ''}>${term.name || `${term.year} ${term.season}`}</option>`)).join('')
-  return `<label class="field-label term-select">学期<select class="field-input" id="term-filter">${options}</select></label>`
+  const selector = `<label class="field-label term-select">学期<select class="field-input" id="term-filter">${options}</select></label>`
+  return deletedToggle ? `<div class="catalog-term-controls">${selector}<label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-courses" ${catalogFilters().showDeleted ? 'checked' : ''}>显示已删除课程</label></div>` : selector
 }
 
 function normalizeBirthdate(value) {
@@ -665,7 +688,7 @@ const stat = (icon, label, value, note, color) => `<div class="stat-card"><div c
 
 function shell() {
   if (S.loading) return loadingScreen()
-  if (isProductionConnected && S.role === 'parent' && !S.user) return authScreen()
+  if (isProductionConnected && !S.user) return authScreen()
 
   return `<div class="app-shell">
     <aside class="sidebar">
@@ -679,6 +702,7 @@ function shell() {
         <button class="icon-button menu-button" data-menu>☰</button>
         <div class="top-title"><span>${labels[S.role]}</span><small>${termDisplayName()} · ${modeLabel()}</small></div>
         <div class="top-actions">
+          ${S.roles.length > 1 ? `<label class="portal-role-switch">切换身份<select class="field-input" id="portal-role">${S.roles.map((role) => `<option value="${role}" ${role === S.role ? 'selected' : ''}>${labels[role]}</option>`).join('')}</select></label>` : ''}
           <button class="icon-button bell">♢<i></i></button><div class="avatar">${initials(activeParentName())}</div>
         </div>
       </header>
@@ -701,7 +725,7 @@ function authScreen() {
     <div class="auth-card">
       ${brand()}
       <span class="eyebrow">PARENT PORTAL</span>
-      <h1>${isSignup ? '家长注册' : '家长登录'}</h1>
+      <h1>${isSignup ? '账号注册' : '账号登录'}</h1>
       <p>${isSignup ? '创建家长账号后，需要先完成邮箱确认，才可以登录并提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
       ${emailConfirmNotice}
       ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱 / Check your email</strong><span>确认邮件已发送至 ${escapeHtml(S.confirmationEmail)}。点击邮件中的确认链接后再登录；也请检查 Spam / Junk。</span></div>` : ''}
@@ -754,10 +778,11 @@ function mapRemoteCourse(course) {
     termId: course.term_id,
     teacherId: course.teacher_id,
     eligibleGrades: course.eligible_grades || [],
+    deletedAt: course.deleted_at || null,
     title: course.title,
     en: course.category,
     cat: course.category,
-    teacher: course.teacher_name || 'TBD',
+    teacher: S.teachers.find((teacher) => teacher.id === course.teacher_id)?.full_name || course.teacher_name || 'TBD',
     weekday: course.weekday || '',
     startsAt: course.starts_at?.slice(0, 5) || '',
     endsAt: course.ends_at?.slice(0, 5) || '',
@@ -806,6 +831,7 @@ function mapRemoteInvoice(invoice) {
   return {
     id: invoice.id,
     applicationId: invoice.application_id,
+    enrollmentId: invoice.enrollment_id,
     parentId: invoice.parent_id,
     studentId: invoice.student_id,
     credit: (invoice.credit_cents || 0) / 100,
@@ -832,6 +858,7 @@ function mapRemoteEnrollment(enrollment) {
   const course = enrollment.courses || {}
   return {
     id: enrollment.id,
+    studentId: enrollment.student_id,
     status: enrollment.status,
     student: student.full_name || 'Student',
     grade: normalizeGradeLabel(student.grade),
@@ -841,7 +868,7 @@ function mapRemoteEnrollment(enrollment) {
     termId: enrollment.term_id,
     courseTitle: course.title || '',
     teacherId: course.teacher_id || '',
-    teacherName: course.teacher_name || '',
+    teacherName: S.teachers.find((teacher) => teacher.id === course.teacher_id)?.full_name || course.teacher_name || '',
     courseTime: [course.weekday, course.starts_at?.slice(0, 5), course.ends_at?.slice(0, 5)].filter(Boolean).join(' ')
   }
 }
@@ -870,6 +897,10 @@ function mapRemoteTransportRequest(request) {
     studentId: request.student_id,
     student: student.full_name || 'Student',
     schoolName: request.school_name || '',
+    destinationId: request.destination_id || '',
+    semesterFee: request.semester_fee_cents == null ? null : request.semester_fee_cents / 100,
+    monthlyFee: request.monthly_fee_cents == null ? null : request.monthly_fee_cents / 100,
+    seatRequirement: request.seat_requirement || '',
     serviceType: request.service_type || '',
     scheduleNote: request.schedule_note || '',
     status: request.status || 'pending',
@@ -919,9 +950,10 @@ function mapRemoteCourseMessage(message) {
 
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
-  const data = await loadPortalData()
-  if (data.courses.length) courses = data.courses.map(mapRemoteCourse)
+  applyPortalIdentity(await getPortalAccess(), true)
+  const data = await loadPortalData({ role: S.role, userId: S.user.id })
   S.teachers = data.teachers || []
+  if (data.courses.length) courses = data.courses.map(mapRemoteCourse)
   S.terms = data.terms || []
   S.profiles = data.profiles || []
   S.students = data.students.map((student) => ({
@@ -944,6 +976,8 @@ async function refreshRemoteData() {
   S.payments = (data.payments || []).map(mapRemotePayment)
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
   S.transportRequests = (data.transportRequests || []).map(mapRemoteTransportRequest)
+  S.transportDestinations = data.transportDestinations || []
+  S.destinationError = data.destinationError || ''
   S.portalMessages = (data.portalMessages || []).map(mapRemotePortalMessage)
   S.credits = data.credits || []
   S.creditError = data.creditError || ''
@@ -1079,20 +1113,20 @@ function childrenPage() {
 
 function coursesPage(camp = false) {
   const currentTerm = activeTerm()
+  const filters = catalogFilters()
   if (S.role === 'admin' && currentTerm?.id && (S.termFilter === 'all' || !availableTerms().some((term) => term.id === S.termFilter))) {
     S.termFilter = currentTerm.id
   }
   const visibleCourses = courses.filter((course) => (
-    course.cat !== '课后班' && isCamp(course) === camp
+    (!courseIsDeleted(course) || (S.role === 'admin' && filters.showDeleted)) && course.cat !== '课后班' && isCamp(course) === camp
     && (S.role === 'admin'
       ? termMatches(course)
       : (courseStatus(course) === 'open' && (!course.termId || course.termId === currentTerm?.id)))
   ))
-  const filters = catalogFilters()
   const categories = [...new Set(['中文', '数学', '美术', '舞蹈', '阅读', '音乐', ...visibleCourses.map((course) => course.cat)])].filter((category) => category && category !== 'Camp')
   const title = camp ? (S.role === 'admin' ? 'Camp 管理' : 'Camp 报名') : (S.role === 'admin' ? '课程管理' : '提交课程申请')
   return `${head(camp ? 'CAMP' : 'APPLICATION', title, S.role === 'admin' ? '维护开放项目、容量、费用，并安排授课老师。' : '选择意向项目后提交申请；不会立即生成账单或付款链接。', S.role === 'admin' ? `<button class="button primary" data-course-new>＋ 新建${camp ? ' Camp' : '课程'}</button>` : '')}
-    ${termSelector()}
+    ${termSelector({ deletedToggle: true })}
     ${S.role === 'admin' ? courseEnrollmentSummary(visibleCourses) : ''}
     <div class="catalog-filters">
       <label class="field-label">搜索<input class="field-input" id="course-search" value="${escapeHtml(filters.query)}" placeholder="搜索${camp ? ' Camp' : '课程'}名称..."></label>
@@ -1115,20 +1149,20 @@ function courseEnrollmentSummary(courseList) {
     const pending = courseApps.filter((app) => ['submitted', 'under_review', 'waitlisted'].includes(app.status)).length
     const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
     const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === group.course.id && termMatches(enrollment)).length
-    return [escapeHtml(group.subject), group.grades.slice().sort(compareGrades).join(' / ') || '所有年级', String(courseApps.length), String(pending), String(accepted), String(enrolled)]
+    const status = courseStatus(group.course)
+    return [escapeHtml(group.subject), group.grades.slice().sort(compareGrades).join(' / ') || '所有年级', String(courseApps.length), String(pending), String(accepted), String(enrolled), `<span class="status ${status === 'deleted' ? 'deleted' : status === 'open' ? 'paid' : 'pending'}">${escapeHtml(status)}</span>`]
   })
   const grades = gradeLabels
   return `<section class="card table-card" id="course-enrollment-summary"><div class="section-title"><div><h2>${S.page === 'camp' ? 'Camp 人数' : '课程人数'}</h2><p>人数为课程总人数；年级按适用学生年级筛选。</p></div></div>
     <div class="catalog-filters">
       <label class="field-label">课程名称<input class="field-input" id="enrollment-name-filter" value="${escapeHtml(filters.name)}" placeholder="搜索课程名称..."></label>
       <label class="field-label">适用学生年级<select class="field-input" id="enrollment-grade-filter"><option value="">所有年级</option>${grades.map((grade) => `<option value="${grade}" ${filters.grade === grade ? 'selected' : ''}>${grade}</option>`).join('')}</select></label>
-      <label class="field-label">排序<select class="field-input" id="enrollment-sort">${[['name-asc', '课程名称：升序'], ['name-desc', '课程名称：降序'], ['grade-asc', '年级：从低到高'], ['grade-desc', '年级：从高到低']].map(([value, label]) => `<option value="${value}" ${filters.sort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-    </div>${table(rows, ['课程名称', '适用学生年级', '总申请', '待处理', '通过', '正式报名'])}<p class="muted" id="enrollment-filter-empty" hidden>没有符合筛选条件的记录。</p></section>`
+      <label class="field-label">排序<select class="field-input" id="enrollment-sort">${[['default', '默认顺序'], ['name-asc', '课程名称：升序'], ['name-desc', '课程名称：降序'], ['grade-asc', '年级：从低到高'], ['grade-desc', '年级：从高到低']].map(([value, label]) => `<option value="${value}" ${filters.sort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    </div>${table(rows, ['课程名称', '适用学生年级', '总申请', '待处理', '通过', '正式报名', '状态'], courseList.map((course) => course.id))}<p class="muted" id="enrollment-filter-empty" hidden>没有符合筛选条件的记录。</p></section>`
 }
 
 function compareGrades(left, right) {
-  const rank = (grade) => Math.min(...grade.split(' / ').map((item) => gradeLabels.includes(item) ? gradeLabels.indexOf(item) : gradeLabels.length))
-  return rank(left) - rank(right) || left.localeCompare(right, 'zh-CN', { numeric: true })
+  return compareCourseGrades(left.split(' / '), right.split(' / '))
 }
 
 function filterEnrollmentSummary() {
@@ -1136,11 +1170,10 @@ function filterEnrollmentSummary() {
   if (!section) return
   const filters = S.enrollmentFilters[catalogKey()]
   const rows = Array.from(section.querySelectorAll('tbody tr'))
-  const direction = filters.sort.endsWith('desc') ? -1 : 1
   const nameOf = (row) => row.cells[0].textContent
   const gradeOf = (row) => row.cells[1].textContent
-  const byName = (left, right) => nameOf(left).localeCompare(nameOf(right), 'zh-CN', { numeric: true })
-  rows.sort((left, right) => direction * (filters.sort.startsWith('grade') ? compareGrades(gradeOf(left), gradeOf(right)) || byName(left, right) : byName(left, right) || compareGrades(gradeOf(left), gradeOf(right))))
+  const comparator = createCourseComparator(courses, { sort: filters.sort, titleOf: courseDisplayTitle, gradesOf: courseEligibleGrades })
+  rows.sort((left, right) => comparator(courseById(left.dataset.courseId), courseById(right.dataset.courseId)))
   rows.forEach((row) => {
     const grades = gradeOf(row).split(' / ')
     row.hidden = !nameOf(row).toLowerCase().includes(filters.name.trim().toLowerCase()) || Boolean(filters.grade && !grades.includes('所有年级') && !grades.includes(filters.grade))
@@ -1150,6 +1183,7 @@ function filterEnrollmentSummary() {
 }
 
 function courseCard(course) {
+  const deleted = courseIsDeleted(course)
   const open = courseStatus(course) === 'open'
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
@@ -1161,9 +1195,9 @@ function courseCard(course) {
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
       <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li><li>${courseEligibleGrades(course).join(' / ') || '所有年级'}</li></ul>
       <div class="course-footer"><div><strong>${usd(courseSemesterTuition(course, months))} / semester</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseMonthlyTuition(course))} / month</strong>` : ''}<small>${billingNote}</small></div>
-        ${S.role === 'admin' ? `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : `<button class="button primary" data-apply="${course.id}">申请</button>`}
+        ${S.role === 'admin' ? deleted ? '<div class="admin-actions"><span class="status deleted">已删除</span></div>' : `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : deleted ? '' : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
-      ${S.role === 'admin' ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
+      ${S.role === 'admin' && !deleted ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
     </div>
   </article>`
 }
@@ -1224,7 +1258,7 @@ function portalMessagesPage() {
 
 function galleryPage() {
   const stock = [['月饼制作', '#b77c52', '月'], ['中文故事时间', '#487565', '书'], ['秋日手工', '#c3935b', '秋'], ['户外探索', '#557c55', '行'], ['趣味数学', '#496b82', '数'], ['点心时间', '#a45d4c', '点']]
-  const homeworkRows = S.homework.map((homework) => {
+  const homeworkRows = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId))).map((homework) => {
     const course = courseById(homework.courseId)
     const published = Boolean(homework.summary?.trim())
     const body = `${homework.title}\n${course?.title || ''} · ${homework.teacher}\n本周 9/21-9/27\n\n${homework.summary || '老师尚未发布本周作业。'}\n\nVisible after sign-in only; homework is not sent by email.`
@@ -1257,8 +1291,8 @@ function galleryPage() {
     <div class="gallery-grid">${S.uploads.map((file) => `<figure><img src="${file.url}" alt="${file.name}"><figcaption><strong>${file.name}</strong><span>刚刚上传 · 老师端</span></figcaption></figure>`).join('')}${stock.map((item, index) => `<figure><div class="photo-placeholder" style="background:${item[1]}"><span>${item[2]}</span><i>Glimmer Grove</i></div><figcaption><strong>${item[0]}</strong><span>9月 ${10 - index}日 · 申老师</span></figcaption></figure>`).join('')}</div>`
 }
 
-function table(rows, heads) {
-  return `<div class="table-scroll"><table><thead><tr>${heads.map((head) => `<th>${head}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell, index) => `<td>${index === 0 ? `<b>${cell}</b>` : cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+function table(rows, heads, courseIds = []) {
+  return `<div class="table-scroll"><table><thead><tr>${heads.map((head) => `<th>${head}</th>`).join('')}</tr></thead><tbody>${rows.map((row, rowIndex) => `<tr${courseIds[rowIndex] ? ` data-course-id="${escapeHtml(courseIds[rowIndex])}"` : ''}>${row.map((cell, index) => `<td>${index === 0 ? `<b>${cell}</b>` : cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
 }
 
 function billingPage() {
@@ -1298,7 +1332,7 @@ function adminMonthlyTuitionReminder() {
 }
 
 function creditParentId() {
-  return S.user?.id || (!isProductionConnected ? S.profiles.find((profile) => profile.role === 'parent' && profile.full_name === activeParentName())?.id : null)
+  return S.user?.id || (!isProductionConnected ? S.profiles.find((profile) => ['parent', 'teacher'].includes(profile.role) && profile.full_name === activeParentName())?.id : null)
 }
 
 function creditBalance(parentId = creditParentId()) {
@@ -1309,7 +1343,7 @@ function creditAccountPanel() {
   const admin = S.role === 'admin'
   if (S.creditError) return '<section class="credit-account"><h2>Credit</h2><p>Credit 暂不可用，请联系学校。</p></section>'
   const entries = admin ? S.credits : S.credits.filter((entry) => entry.parent_id === creditParentId())
-  const parents = S.profiles.filter((profile) => profile.role === 'parent')
+  const parents = S.profiles.filter((profile) => ['parent', 'teacher'].includes(profile.role))
   const rows = entries.map((entry) => [new Date(entry.created_at).toLocaleDateString(), admin ? escapeHtml(parents.find((parent) => parent.id === entry.parent_id)?.full_name || entry.parent_id) : 'Credit', usd(entry.amount_cents / 100), escapeHtml(entry.reason), entry.invoice_id || '-'])
   return `<section class="credit-account"><div class="section-title"><h2>${admin ? '家庭 Credit' : `可用 Credit ${usd(creditBalance() / 100)}`}</h2></div>
     ${admin ? `<form class="auth-form" id="credit-adjust-form"><label>家长<select class="field-input" id="credit-parent" required><option value="">选择家长</option>${parents.map((parent) => `<option value="${parent.id}">${escapeHtml(parent.full_name || parent.email)} · ${usd(creditBalance(parent.id) / 100)}</option>`).join('')}</select></label><div class="form-grid"><label>操作<select class="field-input" id="credit-direction"><option value="1">增加 Credit</option><option value="-1">扣减 Credit</option></select></label><label>金额<input class="field-input" id="credit-amount" type="number" min="0.01" step="0.01" required></label></div><label>原因<input class="field-input" id="credit-reason" required></label><button type="submit" class="button primary">保存 Credit</button></form>` : ''}
@@ -1348,6 +1382,7 @@ async function applyInvoiceCredit(invoiceId, button) {
     button.disabled = true
     const invoice = S.invoices.find((item) => item.id === invoiceId)
     if (!invoice) throw new Error('账单不存在')
+    if (S.role !== 'admin' && invoiceHasDeletedCourse(invoice)) throw new Error('相关课程已删除，无法抵扣或付款')
     const requestId = button.dataset.requestId || crypto.randomUUID()
     button.dataset.requestId = requestId
     if (isProductionConnected) {
@@ -1403,7 +1438,7 @@ function teacherPage() {
   const ownCourses = teacherCourses()
   const ownEnrollments = teacherEnrollments()
   const teacherCourseOptions = ownCourses.map((course) => `<option value="${course.id}">${courseDisplayTitle(course)}</option>`).join('')
-  const latestHomework = S.homework.filter((homework) => homework.summary?.trim()).slice().reverse()
+  const latestHomework = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId)) && homework.summary?.trim()).slice().reverse()
   if (isProductionConnected && !teacher) {
     return `${head('TEACHER WORKSPACE', '老师工作台', '请联系管理员把你的登录邮箱添加到老师管理。')}
       <section class="card"><div class="section-title"><div><h2>未绑定老师资料</h2><p>当前登录邮箱：${S.user?.email || 'unknown'}</p></div></div><p class="tiny">管理员需要在“老师管理”里新增老师，并填写同一个 email，然后在课程管理中把课程分配给这位老师。</p></section>`
@@ -1429,16 +1464,20 @@ function teacherPage() {
 
 function teachersPage() {
   const rows = S.teachers.map((teacher) => [
-    teacher.full_name,
-    teacher.email || '未填写',
+    escapeHtml(teacher.full_name),
+    escapeHtml(teacher.email || '未填写'),
+    escapeHtml(teacher.phone || '待补填'),
+    escapeHtml(teacher.wechat || '未填写'),
     teacher.profile_id
       ? '<span class="status paid">已绑定账号</span>'
-      : teacher.email ? '<span class="status pending">邮箱匹配模式</span>' : '<span class="status pending">未填写邮箱</span>',
-    courses.filter((course) => course.teacherId === teacher.id).map(courseDisplayTitle).join('<br>') || '暂未安排',
-    `<span class="status ${teacher.active ? 'paid' : 'pending'}">${teacher.active ? 'Active' : 'Inactive'}</span>`
+      : teacher.email ? '<span class="status pending">待邀请激活</span>' : '<span class="status pending">未填写邮箱</span>',
+    courses.filter((course) => !courseIsDeleted(course) && course.teacherId === teacher.id).map(courseDisplayTitle).join('<br>') || '暂未安排',
+    `<span class="status ${teacher.active ? 'paid' : 'pending'}">${teacher.active ? 'Active' : 'Inactive'}</span>`,
+    teacher.invitation_accepted_at ? '<span class="status paid">已激活</span>' : teacher.invitation_sent_at ? '<span class="status pending">已发送，待激活</span>' : teacher.profile_id ? '<span class="status paid">已绑定账号</span>' : '<span class="status pending">未发送</span>',
+    `<div class="admin-actions"><button class="button secondary compact-action" data-teacher-edit="${escapeHtml(teacher.id)}">编辑</button><button class="button secondary compact-action" data-teacher-invite="${escapeHtml(teacher.id)}" ${!teacher.active || !teacher.email?.trim() || !teacher.phone?.trim() || Date.now()-Date.parse(teacher.invitation_requested_at || '1970-01-01') < 60000 ? 'disabled' : ''}>${teacher.invitation_sent_at || teacher.invitation_accepted_at ? '重新发送邀请' : '发送邀请'}</button></div>`
   ])
   return `${head('TEACHERS', '老师管理', '创建老师资料，并在课程管理中把老师分配到课程。', '<button class="button primary" data-teacher-new>＋ 新增老师</button>')}
-    <section class="card table-card"><div class="section-title"><div><h2>老师列表</h2><p>${S.teachers.length} 位老师 · 老师登录邮箱需与这里一致</p></div></div>${table(rows, ['老师', 'Email', '账号绑定', '负责课程', '状态'])}</section>`
+    <section class="card table-card"><div class="section-title"><div><h2>老师列表</h2><p>${S.teachers.length} 位老师 · 保存资料后可手动发送邀请，老师用该邮箱激活。已有家长账号可共用。</p><p>可重复发送，每次至少间隔 1 分钟；重新发送后请使用最新邮件中的链接。</p></div></div>${table(rows, ['老师', 'Email', '电话', '微信', '账号绑定', '负责课程', '状态', '邀请', '操作'])}</section>`
 }
 
 function termsPage() {
@@ -1481,7 +1520,7 @@ function adminPage() {
   return `${head('ADMIN DASHBOARD', '招生与运营总览', '处理申请、开放付款，并确认报名。', '<button class="button primary" data-page="applications">处理申请</button>')}
     ${termSelector()}
     <div class="stat-grid admin-stats">${stat('审', 'submitted', String(submitted), '总有效申请', 'gold')}${stat('✓', 'accepted', String(accepted), '已通过及之后', 'green')}${stat('$', 'payment open', String(paymentOpen), '付款开放及之后', 'rust')}${stat('人', 'enrolled', String(enrolled), '正式报名', 'blue')}</div>
-    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${statusCountTimeline({ submitted, accepted, paymentOpen, enrolled })}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
+    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">Status</span></div>${statusCountTimeline({ submitted, accepted, paymentOpen, enrolled })}</div><div class="card capacity"><div class="section-title"><h2>课程容量</h2><button class="text-button" data-page="courses">管理</button></div>${courses.filter((course) => !courseIsDeleted(course) && course.cat !== '课后班').map((course) => `<div class="capacity-row"><div><strong>${courseDisplayTitle(course)}</strong><small>${12 - course.seats} / 12</small></div><div><span style="width:${(12 - course.seats) / 12 * 100}%"></span></div></div>`).join('')}</div></section>
     <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>submitted / accepted / payment open / enrolled</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
 }
 
@@ -1632,6 +1671,8 @@ function transportPage() {
   const studentOptions = S.students.map((student) => `<option value="${student.id}" ${selectedTransportStudent?.id === student.id ? 'selected' : ''}>${student.name} · ${student.school || '学校待填'}</option>`).join('')
   const firstStudent = selectedTransportStudent
   const firstSchool = firstStudent?.school || ''
+  const destinations = availableTransportDestinations()
+  const selectedDestination = destinations.find((item) => normalizeSchoolName(item.school_name) === normalizeSchoolName(firstSchool))
   const firstPrice = firstSchool ? transportPriceForSchool(firstSchool) : '请先补全孩子学校'
   const duplicateTransport = firstStudent ? hasActiveTransportRequest(firstStudent.id) : false
   const rows = requests.map((request) => {
@@ -1643,11 +1684,12 @@ function transportPage() {
       <form class="card auth-form" id="transport-form">
         <div class="section-title"><div><h2>提交接送申请</h2><p>请选择孩子；学校会自动使用孩子资料里的学校。</p></div></div>
         <label>孩子<select class="field-input" id="transport-student" required>${studentOptions || '<option value="">请先添加孩子</option>'}</select></label>
-        <div class="selected-program"><div class="mini-avatar">校</div><div><strong id="transport-school-summary">${firstSchool || '学校待填'}</strong><span>来自孩子资料。学校不对时，请先修改孩子资料。</span></div></div>
+        <label>接送目的地<select class="field-input" id="transport-destination"><option value="">使用孩子资料中的学校</option>${destinations.map((item) => `<option value="${escapeHtml(item.id)}" ${selectedDestination?.id === item.id ? 'selected' : ''}>${escapeHtml(item.school_name)}</option>`).join('')}</select></label>
+        <div class="selected-program"><div class="mini-avatar">校</div><div><strong id="transport-school-summary">${firstSchool || '学校待填'}</strong><span>默认使用孩子资料中的学校，也可选择上方接送目的地。</span></div></div>
         <div class="demo-payment"><b>$</b><div><strong>接送价格</strong><span id="transport-price">${firstPrice}</span></div></div>
         ${duplicateTransport ? '<div class="demo-payment"><b>!</b><div><strong>已有接送申请</strong><span>这个孩子已有待处理、已批准或进行中的接送申请，请勿重复提交。</span></div></div>' : ''}
         <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
-        <fieldset class="seat-choices"><legend>儿童座椅要求</legend>${[['carseat', 'Carseat'], ['booster', 'Booster'], ['no_need', 'No need']].map(([value, label]) => `<label><input type="radio" name="seat-requirement" value="${value}" required> ${label}</label>`).join('')}</fieldset>
+        <fieldset class="seat-choices"><legend>安全座椅类型（三选一，必填）</legend>${[['carseat', 'carseat'], ['booster', 'booster'], ['no_need', 'no need']].map(([value, label]) => `<label><input type="radio" name="seat-requirement" value="${value}" required> ${label}</label>`).join('')}</fieldset>
         <button class="button primary wide" type="submit" ${duplicateTransport || !firstStudent ? 'disabled' : ''}>${duplicateTransport ? '已提交申请' : '提交申请'}</button>
       </form>
       <section class="card table-card"><div class="section-title"><div><h2>我的接送申请</h2><p>${requests.length} 条记录</p></div></div>${rows.length ? table(rows, ['孩子', '学校', '类型', '说明', '状态']) : '<p class="muted">暂无接送申请。</p>'}</section>
@@ -1655,7 +1697,9 @@ function transportPage() {
 }
 
 function adminTransportPage() {
-  return `${head('TRANSPORT', '接送申请管理', '按学校查看接送需求，并跟踪接送费用付款情况。')}
+  return `${head('TRANSPORT', '接送申请管理', '按学校查看接送需求，并跟踪接送费用付款情况。', '<button class="button primary" data-destination-new>＋ 新增目的地</button>')}
+    ${termSelector()}
+    <section class="card table-card"><div class="section-title"><div><h2>接送目的地</h2><p>每学期费用必填，每月费用选填。</p></div></div>${S.destinationError ? '<p class="muted">暂时无法读取目的地，请确认数据库更新后重试。</p>' : table(S.transportDestinations.filter((item) => S.termFilter === 'all' || item.term_id === S.termFilter).map((item) => [escapeHtml(item.school_name), escapeHtml(S.terms.find((term) => term.id === item.term_id)?.name || ''), usd(item.semester_fee_cents / 100), item.monthly_fee_cents == null ? '—' : usd(item.monthly_fee_cents / 100)]), ['学校名称', '学期', '费用/每学期', '费用/每月'])}</section>
     ${transportSchoolSummary()}
     <section class="card table-card"><div class="section-title"><div><h2>接送申请</h2><p>${S.transportRequests.length} 条请求</p></div></div>${adminTransportTable()}</section>`
 }
@@ -1851,12 +1895,13 @@ function courseModal(course = {}) {
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
       <label>课程介绍<textarea id="course-description" class="demo-textarea" placeholder="课程简介...">${course.desc || ''}</textarea></label>
       <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存课程</button></div>
+      ${course.id && S.role === 'admin' ? `<div class="course-danger-zone"><button class="button danger" type="button" data-course-delete="${escapeHtml(course.id)}">标记${camp ? ' Camp' : '课程'}为已删除</button></div>` : ''}
     </form></div></div>`
 }
 
 function copyableCoursesForTerm(termId, camp) {
   const termIds = copyableTermIds(availableTerms(), termId)
-  return courses.filter((course) => termIds.includes(course.termId) && isCamp(course) === camp)
+  return courses.filter((course) => !courseIsDeleted(course) && termIds.includes(course.termId) && isCamp(course) === camp)
     .sort((left, right) => termIds.indexOf(left.termId) - termIds.indexOf(right.termId) || courseDisplayTitle(left).localeCompare(courseDisplayTitle(right), 'zh-CN', { numeric: true }))
 }
 
@@ -1903,12 +1948,16 @@ function copyCourseToForm(courseId) {
   toast('课程信息已复制，可修改后保存为新课程')
 }
 
-function teacherModal() {
-  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">TEACHER</span><h2>新增老师</h2></div><button class="icon-button" data-close>×</button></div>
+function teacherModal(teacher = {}) {
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">TEACHER</span><h2>${teacher.id ? '编辑老师' : '新增老师'}</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="teacher-form">
-      <label>老师姓名<input class="field-input" id="teacher-name" required placeholder="Teacher full name"></label>
-      <label>Email<input class="field-input" id="teacher-email" type="email" placeholder="teacher@example.com"></label>
-      <label class="check-row"><input id="teacher-active" type="checkbox" checked><div><strong>Active</strong><span>启用后可安排到课程。</span></div></label>
+      <input id="teacher-id" type="hidden" value="${escapeHtml(teacher.id || '')}">
+      <label>老师姓名<input class="field-input" id="teacher-name" required value="${escapeHtml(teacher.full_name || '')}" placeholder="Teacher full name"></label>
+      <label>Email（必填）<input class="field-input" id="teacher-email" type="email" required value="${escapeHtml(teacher.email || '')}" placeholder="teacher@example.com"></label>
+      ${teacher.profile_id ? '<p class="muted">修改邮箱或停用老师会取消教师身份绑定；启用后可向当前邮箱重新发送邀请。原有家长资料会保留。</p>' : ''}
+      <label>电话（必填）<input class="field-input" id="teacher-phone" type="tel" required value="${escapeHtml(teacher.phone || '')}" autocomplete="tel"></label>
+      <label>微信（选填）<input class="field-input" id="teacher-wechat" value="${escapeHtml(teacher.wechat || '')}"></label>
+      <label class="check-row"><input id="teacher-active" type="checkbox" ${teacher.active !== false ? 'checked' : ''}><div><strong>启用（Active）</strong><span>取消勾选为停用（Inactive）。</span></div></label>
       <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存老师</button></div>
     </form></div></div>`
 }
@@ -2062,6 +2111,20 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $('#portal-role')?.addEventListener('change', async (event) => {
+    const nextRole = event.target.value
+    if (!S.roles.includes(nextRole)) return
+    const previousRole = S.role
+    S.role = nextRole
+    S.page = defaultPageForRole(nextRole)
+    S.thread = ''
+    syncDemoUrl()
+    S.loading = true
+    render()
+    try { if (isProductionConnected) await refreshRemoteData() }
+    catch (error) { S.role = previousRole; S.page = defaultPageForRole(previousRole); toast(error.message) }
+    finally { S.loading = false; render() }
+  })
   $('[data-auth-mode]')?.addEventListener('click', (event) => {
     S.authMode = event.currentTarget.dataset.authMode
     render()
@@ -2084,13 +2147,14 @@ function bind() {
     const body = input.value.trim()
     if (!body) return
     const activeThreadIsCourse = String(S.thread || '').startsWith('course:')
+    if (activeThreadIsCourse && courseIsDeleted(courseById(S.thread.replace('course:', '')))) return toast('课程已删除，消息操作已关闭')
     if (isProductionConnected) {
       try {
         if (activeThreadIsCourse) {
-          await sendCourseMessage({ courseId: S.thread.replace('course:', ''), body })
+          await sendCourseMessage({ courseId: S.thread.replace('course:', ''), body, senderRole: S.role })
         } else {
           const parentId = S.role === 'admin' ? String(S.thread || '').replace(/^admin:/, '') : S.user?.id
-          await sendPortalMessage({ parentId, body })
+          await sendPortalMessage({ parentId, body, senderRole: S.role })
         }
         await refreshRemoteData()
         render()
@@ -2107,6 +2171,7 @@ function bind() {
     event.preventDefault()
     const courseId = $('#homework-course').value
     const course = courseById(courseId)
+    if (!course || courseIsDeleted(course)) return toast('课程已删除，无法发布作业')
     const title = $('#homework-title').value.trim()
     const due = $('#homework-due').value.trim()
     const summary = $('#homework-summary').value.trim()
@@ -2131,6 +2196,11 @@ function bind() {
   $('#course-search')?.addEventListener('input', (event) => {
     catalogFilters().query = event.target.value
     filterCourses()
+  })
+  $('#show-deleted-courses')?.addEventListener('change', (event) => {
+    if (S.role !== 'admin') return
+    catalogFilters().showDeleted = event.target.checked
+    render()
   })
   $('#course-category-filter')?.addEventListener('change', (event) => {
     catalogFilters().category = event.target.value
@@ -2166,6 +2236,7 @@ function bind() {
       return
     }
     const course = courseById(button.dataset.apply)
+    if (!course || courseIsDeleted(course)) return toast('课程不存在或已删除')
     document.body.insertAdjacentHTML('beforeend', applicationModal(course))
     modalBind(course)
   })
@@ -2194,8 +2265,13 @@ function bind() {
     document.body.insertAdjacentHTML('beforeend', courseModal(S.page === 'camp' ? { cat: 'Camp' } : {}))
     modalBind()
   })
+  $('[data-destination-new]')?.addEventListener('click', () => {
+    document.body.insertAdjacentHTML('beforeend', transportDestinationModal())
+    modalBind()
+  })
   $$('[data-course-edit]').forEach((button) => button.onclick = () => {
     const course = courseById(button.dataset.courseEdit)
+    if (!course || courseIsDeleted(course)) return toast('已删除课程不可编辑或重新开放')
     document.body.insertAdjacentHTML('beforeend', courseModal(course))
     modalBind()
   })
@@ -2204,6 +2280,14 @@ function bind() {
     document.body.insertAdjacentHTML('beforeend', teacherModal())
     modalBind()
   })
+  $$('[data-teacher-edit]').forEach((button) => button.onclick = () => {
+    if (S.role !== 'admin') return
+    const teacher = S.teachers.find((item) => item.id === button.dataset.teacherEdit)
+    if (!teacher) return toast('找不到这位老师，请刷新后重试')
+    document.body.insertAdjacentHTML('beforeend', teacherModal(teacher))
+    modalBind()
+  })
+  $$('[data-teacher-invite]').forEach((button) => button.onclick = () => inviteTeacher(button.dataset.teacherInvite, button))
   $('[data-term-new]')?.addEventListener('click', () => {
     document.body.insertAdjacentHTML('beforeend', termModal())
     modalBind()
@@ -2222,6 +2306,8 @@ function bind() {
   $('#invoice-edit-form')?.addEventListener('submit', handleInvoiceEditSubmit)
   $('[data-payment-confirm-submit]')?.addEventListener('click', handlePaymentConfirmSubmit)
   $('#transport-form')?.addEventListener('submit', handleTransportSubmit)
+  $('#transport-destination-form')?.addEventListener('submit', handleTransportDestinationSubmit)
+  $('#transport-destination')?.addEventListener('change', updateTransportPrice)
   $('#transport-student')?.addEventListener('change', (event) => {
     S.transportStudentId = event.target.value
     render()
@@ -2292,6 +2378,8 @@ function backupDatasets() {
       id: teacher.id,
       full_name: teacher.full_name,
       email: teacher.email,
+      phone: teacher.phone || '',
+      wechat: teacher.wechat || '',
       active: teacher.active
     })),
     students: S.students.map((student) => ({
@@ -2449,6 +2537,121 @@ function exportBackupCsv() {
   toast('CSV 备份文件已下载')
 }
 
+function localCourseDeletionSummary(course) {
+  const enrolled = S.enrollments.filter((item) => item.courseId === course.id && (item.status || 'active') === 'active')
+  const applicants = S.applications.filter((item) => item.courseIds.includes(course.id))
+  return {
+    id: course.id, title: course.title,
+    enrolledCount: new Set(enrolled.map((item) => item.studentId || item.student || item.id)).size,
+    applicantCount: new Set(applicants.map((item) => item.studentId || item.student || item.id)).size
+  }
+}
+
+async function beginCourseDeletion(button) {
+  if (S.role !== 'admin') return
+  const editor = $('#course-form')
+  const course = courseById(button.dataset.courseDelete)
+  if (!course || courseIsDeleted(course)) return toast('课程不存在或已删除')
+  button.disabled = true
+  try {
+    const summary = isProductionConnected ? await courseDeletionSummary(course.id) : localCourseDeletionSummary(course)
+    if (editor !== $('#course-form')) return
+    showCourseDeletionDialog(summary)
+  } catch (error) {
+    toast(error.code === 'PGRST202' ? '请先完成课程删除功能的数据库更新' : error.message || '无法读取课程报名人数，请稍后重试')
+  } finally {
+    button.disabled = false
+  }
+}
+
+function showCourseDeletionDialog(summary, typeName = false) {
+  if (S.role !== 'admin') return
+  $('#course-delete-modal')?.remove()
+  const editor = $('#modal')
+  if (!editor) return
+  editor.inert = true
+  document.body.insertAdjacentHTML('beforeend', `<div class="modal-layer" id="course-delete-modal"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="course-delete-heading">
+    <div class="modal-head"><h2 id="course-delete-heading">${typeName ? '输入课程名称确认标记' : '确认标记为已删除'}</h2></div>
+    <div class="modal-content">
+      <p class="course-delete-name">${escapeHtml(summary.title)}</p>
+      <div class="order-box"><div><span>已报名人数</span><b>${summary.enrolledCount} 人</b></div><div><span>累计申请人数（含已报名）</span><b>${summary.applicantCount} 人</b></div></div>
+      <p class="course-delete-warning">标记后不能重新开放，相关家长端和教师端操作将关闭。历史记录会保留，管理员可勾选“显示已删除课程”查看。</p>
+      ${typeName ? `<form id="course-delete-form" class="auth-form"><label>请手动输入上方完整课程名称<input class="field-input" id="course-delete-title" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="course-delete-hint"></label><p class="muted" id="course-delete-hint">必须与课程名称完全一致，包括空格和标点。</p><p id="course-delete-error" role="alert" hidden></p><div class="modal-actions"><button class="button secondary" type="button" data-course-delete-cancel>取消</button><button class="button secondary" type="button" data-course-delete-review hidden>重新查看人数</button><button class="button danger" type="submit" id="course-delete-submit" disabled>确认标记</button></div></form>` : '<div class="modal-actions"><button class="button secondary" type="button" data-course-delete-cancel>取消</button><button class="button danger" type="button" data-course-delete-next>继续标记</button></div>'}
+    </div></div></div>`)
+  const layer = $('#course-delete-modal')
+  let busy = false
+  let needsReview = false
+  const close = () => {
+    if (busy) return
+    layer.remove()
+    editor.inert = false
+    editor.querySelector('[data-course-delete]')?.focus()
+  }
+  layer.querySelector('[data-course-delete-cancel]').onclick = close
+  layer.querySelector('[data-course-delete-next]')?.addEventListener('click', () => showCourseDeletionDialog(summary, true))
+  const input = $('#course-delete-title')
+  const submit = $('#course-delete-submit')
+  const setBusy = (value) => {
+    busy = value
+    layer.querySelectorAll('button').forEach((button) => { button.disabled = value })
+    if (input) input.disabled = value
+    if (submit) submit.disabled = value || needsReview || input.value !== summary.title
+  }
+  const showError = (error) => {
+    needsReview = true
+    $('#course-delete-error').textContent = error.message || '标记失败，请重新查看人数并确认'
+    $('#course-delete-error').hidden = false
+    layer.querySelector('[data-course-delete-review]').hidden = false
+    setBusy(false)
+  }
+  input?.addEventListener('input', () => { submit.disabled = busy || needsReview || input.value !== summary.title })
+  layer.querySelector('[data-course-delete-review]')?.addEventListener('click', async () => {
+    setBusy(true)
+    try {
+      const course = courseById(summary.id)
+      if (!course || courseIsDeleted(course)) throw new Error('课程不存在或已删除')
+      const latest = isProductionConnected ? await courseDeletionSummary(summary.id) : localCourseDeletionSummary(course)
+      showCourseDeletionDialog(latest)
+    } catch (error) { showError(error) }
+  })
+  $('#course-delete-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if (busy || needsReview || input.value !== summary.title || S.role !== 'admin') return
+    setBusy(true)
+    try {
+      const course = courseById(summary.id)
+      if (!course || courseIsDeleted(course)) throw new Error('课程不存在或已删除')
+      if (isProductionConnected) await confirmCourseDeletion(summary, input.value)
+      else {
+        const latest = localCourseDeletionSummary(course)
+        if (input.value !== latest.title) throw new Error('课程名称已变化，请重新确认')
+        if (latest.enrolledCount !== summary.enrolledCount || latest.applicantCount !== summary.applicantCount) throw new Error('报名人数已变化，请重新查看人数并确认删除')
+      }
+      course.deletedAt = new Date().toISOString()
+      course.status = 'deleted'
+      if (S.thread === `course:${course.id}`) S.thread = ''
+      layer.remove()
+      editor.remove()
+      render()
+      toast('课程已标记为已删除')
+      if (isProductionConnected) {
+        try { await refreshRemoteData(); render() }
+        catch { toast('课程已标记为已删除，请刷新页面获取最新数据') }
+      }
+    } catch (error) { showError(error) }
+  })
+  layer.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); close() }
+    if (event.key !== 'Tab') return
+    const elements = Array.from(layer.querySelectorAll('button, input')).filter((element) => !element.disabled && !element.hidden)
+    const first = elements[0], last = elements.at(-1)
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+  })
+  const focusTarget = input || layer.querySelector('[data-course-delete-cancel]')
+  focusTarget.focus()
+}
+
 async function handleCourseSubmit(event) {
   event.preventDefault()
   try {
@@ -2471,6 +2674,7 @@ async function handleCourseSubmit(event) {
       location: $('#course-location')?.value.trim(),
       description: $('#course-description')?.value.trim()
     }
+    if (courseIsDeleted(courseById(coursePayload.id))) throw new Error('已删除课程不可修改或恢复')
     if (!coursePayload.weekday) throw new Error('请勾选至少一个上课星期')
     const pricing = parseTuition(coursePayload.tuition, coursePayload.monthlyTuition)
     coursePayload.tuition = pricing.semester
@@ -2624,7 +2828,7 @@ async function setActiveTerm(termId) {
 
 async function toggleCourseRegistration(courseId) {
   const course = courseById(courseId)
-  if (!course) return
+  if (!course || courseIsDeleted(course)) return
   const nextStatus = courseStatus(course) === 'open' ? 'closed' : 'open'
   try {
     if (isProductionConnected) {
@@ -2640,23 +2844,73 @@ async function toggleCourseRegistration(courseId) {
   }
 }
 
+async function inviteTeacher(teacherId, button) {
+  if (S.role !== 'admin') return
+  const teacher = S.teachers.find((item) => item.id === teacherId)
+  if (!teacher?.active || !teacher.email?.trim() || !teacher.phone?.trim()) return toast('请先启用老师并补齐邮箱和电话')
+  button.disabled = true
+  try {
+    if (isProductionConnected) {
+      const supabase = await getSupabase()
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) throw new Error('请先登录管理员账号')
+      const response = await fetch('/api/teacher-invitations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ teacherId })
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || '邀请发送失败')
+      await refreshRemoteData()
+    } else {
+      teacher.invitation_id = crypto.randomUUID()
+      teacher.invitation_requested_at = new Date().toISOString()
+      teacher.invitation_sent_at = teacher.invitation_requested_at
+    }
+    render()
+    toast(isProductionConnected ? '邀请已发送，请老师检查邮箱和垃圾邮件' : '演示：已记录邀请，未发送实际邮件')
+    setTimeout(() => { if (S.role === 'admin' && S.page === 'teachers' && !$('#modal')) render() }, 60000)
+  } catch (error) { toast(error.message || '邀请发送失败'); button.disabled = false }
+}
+
 async function handleTeacherSubmit(event) {
   event.preventDefault()
+  if (S.role !== 'admin') return
+  const submit = event.currentTarget.querySelector('[type="submit"]')
   try {
     const teacherPayload = {
+      id: $('#teacher-id')?.value || undefined,
       fullName: $('#teacher-name')?.value.trim(),
       email: $('#teacher-email')?.value.trim(),
+      phone: $('#teacher-phone')?.value.trim(),
+      wechat: $('#teacher-wechat')?.value.trim(),
       active: $('#teacher-active')?.checked
     }
     if (!teacherPayload.fullName) throw new Error('请填写老师姓名')
+    if (!teacherPayload.email) throw new Error('请填写老师邮箱')
+    if (!teacherPayload.phone) throw new Error('请填写老师电话')
+    if (teacherPayload.id && !S.teachers.some((teacher) => teacher.id === teacherPayload.id)) throw new Error('找不到这位老师，请刷新后重试')
+    submit.disabled = true
     if (isProductionConnected) {
       await saveTeacher(teacherPayload)
       await refreshRemoteData()
+    } else if (teacherPayload.id) {
+      const teacher = S.teachers.find((item) => item.id === teacherPayload.id)
+      if (teacher.email?.trim().toLowerCase() !== teacherPayload.email.toLowerCase() || !teacherPayload.active) {
+        Object.assign(teacher, { profile_id: null, invitation_id: null, invitation_requested_at: null, invitation_sent_at: null, invitation_accepted_at: null })
+      }
+      Object.assign(teacher, {
+        full_name: teacherPayload.fullName, email: teacherPayload.email || '', phone: teacherPayload.phone,
+        wechat: teacherPayload.wechat || '', active: teacherPayload.active
+      })
+      courses.filter((course) => course.teacherId === teacherPayload.id).forEach((course) => { course.teacher = teacherPayload.fullName })
+      S.enrollments.filter((enrollment) => courseById(enrollment.courseId)?.teacherId === teacherPayload.id).forEach((enrollment) => { enrollment.teacherName = teacherPayload.fullName })
     } else {
       S.teachers.unshift({
         id: `teacher-${Math.floor(Math.random() * 9000 + 1000)}`,
         full_name: teacherPayload.fullName,
         email: teacherPayload.email || '',
+        phone: teacherPayload.phone,
+        wechat: teacherPayload.wechat || '',
         active: teacherPayload.active,
         profile_id: ''
       })
@@ -2667,6 +2921,7 @@ async function handleTeacherSubmit(event) {
     toast('老师已保存')
   } catch (error) {
     toast(error.message || '老师保存失败')
+    submit.disabled = false
   }
 }
 
@@ -2676,17 +2931,19 @@ async function handleTransportSubmit(event) {
   const student = S.students.find((item) => item.id === studentId)
   try {
     if (!student) throw new Error('请先选择孩子')
-    if (!student.school) throw new Error('请先在孩子资料里填写学校')
+    const destination = S.transportDestinations.find((item) => item.id === $('#transport-destination')?.value)
+    if (!student.school && !destination) throw new Error('请选择目的地或在孩子资料里填写学校')
     if (hasActiveTransportRequest(studentId)) throw new Error('这个孩子已有接送申请，不能重复提交')
     const payload = {
       studentId,
-      schoolName: student.school,
+      schoolName: destination?.school_name || student.school,
+      destinationId: destination?.id || null,
       serviceType: '放学接送',
       seatRequirement: $('[name="seat-requirement"]:checked')?.value,
       scheduleNote: $('#transport-note')?.value.trim()
     }
     if (!payload.seatRequirement) throw new Error('请选择儿童座椅要求')
-    const price = transportPriceForSchool(payload.schoolName)
+    const price = destination ? destinationPriceLabel(destination) : transportPriceForSchool(payload.schoolName)
     payload.scheduleNote = [`价格：${price}`, `儿童座椅：${({ carseat: 'Carseat', booster: 'Booster', no_need: 'No need' })[payload.seatRequirement]}`, payload.scheduleNote].filter(Boolean).join('\n')
 
     if (isProductionConnected) {
@@ -2700,6 +2957,9 @@ async function handleTransportSubmit(event) {
         studentId,
         student: student.name,
         schoolName: payload.schoolName,
+        destinationId: payload.destinationId,
+        semesterFee: destination ? destination.semester_fee_cents / 100 : null,
+        monthlyFee: destination?.monthly_fee_cents == null ? null : destination.monthly_fee_cents / 100,
         serviceType: payload.serviceType,
         seatRequirement: payload.seatRequirement,
         scheduleNote: payload.scheduleNote,
@@ -2932,7 +3192,69 @@ async function handleStudentSubmit(event) {
   }
 }
 
+const availableTransportDestinations = () => S.transportDestinations.filter((item) => item.term_id === activeTerm()?.id)
+const destinationPriceLabel = (item) => `$${(item.semester_fee_cents / 100).toFixed(2)} Full Semester${item.monthly_fee_cents == null ? ' · 不提供月付' : ` / $${(item.monthly_fee_cents / 100).toFixed(2)} per Month`}`
+
+function copyableDestinationsForTerm(termId) {
+  const termIds = copyableTermIds(availableTerms(), termId)
+  return S.transportDestinations.filter((item) => termIds.includes(item.term_id))
+    .sort((left, right) => termIds.indexOf(left.term_id) - termIds.indexOf(right.term_id)
+      || left.school_name.localeCompare(right.school_name, 'zh-CN', { numeric: true }))
+}
+
+function destinationCopyOptions(termId) {
+  const sources = copyableDestinationsForTerm(termId)
+  return '<option value="">不复制，手动填写</option>' + (sources.length
+    ? sources.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.school_name)} · ${escapeHtml(termDisplayName(availableTerms().find((term) => term.id === item.term_id)))}</option>`).join('')
+    : '<option disabled>所选学期及上一学期暂无可复制的目的地</option>')
+}
+
+function copyDestinationToForm(sourceId) {
+  if (S.role !== 'admin') return
+  const source = copyableDestinationsForTerm($('#destination-term')?.value).find((item) => item.id === sourceId)
+  if (!source) return
+  $('#destination-school').value = source.school_name
+  $('#destination-semester').value = source.semester_fee_cents / 100
+  $('#destination-monthly').value = source.monthly_fee_cents == null ? '' : source.monthly_fee_cents / 100
+}
+
+function transportDestinationModal() {
+  const selectedTerm = S.termFilter !== 'all' ? S.termFilter : activeTerm()?.id
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>新增目的地</h2><button class="icon-button" data-close>×</button></div>
+    <form class="modal-content auth-form" id="transport-destination-form">
+      <label>学期<select class="field-input" id="destination-term" required><option value="">请选择学期</option>${availableTerms().map((term) => `<option value="${escapeHtml(term.id)}" ${selectedTerm === term.id ? 'selected' : ''}>${escapeHtml(term.name)}</option>`).join('')}</select></label>
+      <label>复制已有目的地（可选）<select class="field-input" id="destination-copy-source">${destinationCopyOptions(selectedTerm)}</select></label><p class="muted">仅列出所选学期和上一学期的目的地。复制后可继续修改，保存为所选学期的新目的地。</p>
+      <label>学校名称<input class="field-input" id="destination-school" required maxlength="200"></label>
+      <div class="form-grid"><label>费用/每学期<input class="field-input" id="destination-semester" type="number" min="0" step="0.01" required></label><label>费用/每月（选填）<input class="field-input" id="destination-monthly" type="number" min="0" step="0.01"></label></div>
+      <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存目的地</button></div>
+    </form></div></div>`
+}
+
+async function handleTransportDestinationSubmit(event) {
+  event.preventDefault()
+  if (S.role !== 'admin') return
+  const submit = event.currentTarget.querySelector('[type="submit"]')
+  try {
+    const termId = $('#destination-term').value
+    const name = $('#destination-school').value.trim()
+    if (!termId || !name) throw new Error('请填写学期和学校名称')
+    const price = parseTuition($('#destination-semester').value, $('#destination-monthly').value)
+    if (S.transportDestinations.some((item) => item.term_id === termId && item.school_name.trim().toLowerCase() === name.toLowerCase())) throw new Error('这个学期已存在同名目的地')
+    const destination = { term_id: termId, school_name: name, semester_fee_cents: Math.round(price.semester * 100), monthly_fee_cents: price.monthly == null ? null : Math.round(price.monthly * 100) }
+    submit.disabled = true
+    if (isProductionConnected) {
+      await saveTransportDestination(destination)
+      await refreshRemoteData()
+    } else S.transportDestinations.push({ id: `destination-${crypto.randomUUID()}`, ...destination })
+    $('#modal')?.remove()
+    render()
+    toast('目的地已新增')
+  } catch (error) { toast(error.message || '目的地保存失败'); submit.disabled = false }
+}
+
 function transportPriceForSchool(schoolName) {
+  const destination = availableTransportDestinations().find((item) => normalizeSchoolName(item.school_name) === normalizeSchoolName(schoolName))
+  if (destination) return destinationPriceLabel(destination)
   return transportSchools.find(([school]) => school === schoolName)?.[1] || '请联系学校确认价格'
 }
 
@@ -2941,9 +3263,10 @@ function updateTransportPrice() {
   const schoolBox = $('#transport-school-summary')
   const studentId = $('#transport-student')?.value
   const student = S.students.find((item) => item.id === studentId)
-  const school = student?.school || ''
+  const destination = S.transportDestinations.find((item) => item.id === $('#transport-destination')?.value)
+  const school = destination?.school_name || student?.school || ''
   if (schoolBox) schoolBox.textContent = school || '学校待填'
-  if (priceBox) priceBox.textContent = school ? transportPriceForSchool(school) : '请先补全孩子学校'
+  if (priceBox) priceBox.textContent = destination ? destinationPriceLabel(destination) : school ? transportPriceForSchool(school) : '请先补全孩子学校'
 }
 
 async function handleAuthSubmit(event) {
@@ -2964,11 +3287,11 @@ async function handleAuthSubmit(event) {
       const demoFullName = fullName || email?.split('@')[0] || 'Demo Parent'
       S.user = createDemoParentUser({ email, fullName: demoFullName, phone })
       const existingProfile = S.profiles.find((profile) => profile.id === S.user.id)
-      const profile = { id: S.user.id, role: 'parent', full_name: demoFullName, email, phone: phone || '' }
+      const profile = { id: S.user.id, role: existingProfile?.role || 'parent', full_name: demoFullName, email, phone: phone || '' }
       if (existingProfile) Object.assign(existingProfile, profile)
       else S.profiles.push(profile)
-      S.role = 'parent'
-      S.page = 'home'
+      const boundTeacher = S.teachers.find((teacher) => teacher.active && teacher.profile_id === S.user.id && teacher.invitation_accepted_at)
+      applyPortalIdentity(boundTeacher ? { ...profile, roles: ['teacher','parent'], defaultRole: 'teacher' } : profile)
       S.authMode = 'login'
       render()
       toast(wasSignup ? '家长账号已创建' : '登录成功')
@@ -2991,10 +3314,9 @@ async function handleAuthSubmit(event) {
     }
     const profile = await ensureCurrentUserProfile(S.user)
     S.confirmationEmail = ''
+    applyPortalIdentity(profile)
     await refreshRemoteData()
     S.loading = false
-    S.role = profile?.role || 'parent'
-    S.page = defaultPageForRole(S.role)
     render()
     toast(S.authMode === 'signup' ? '家长账号已创建' : '登录成功')
   } catch (error) {
@@ -3024,6 +3346,8 @@ async function handleSignOut() {
   if (isProductionConnected) {
     await signOutParent()
     S.user = null
+    S.role = 'parent'
+    S.roles = ['parent']
     S.page = 'home'
     render()
     toast('已退出登录')
@@ -3032,6 +3356,7 @@ async function handleSignOut() {
   toast('演示账号已退出')
   S.user = null
   S.role = 'parent'
+  S.roles = ['parent']
   S.page = 'home'
   S.authMode = 'login'
   render()
@@ -3049,20 +3374,13 @@ function filterCourses() {
     const eligible = (!filters.grade || !grades.length || grades.includes(filters.grade)) && (S.role !== 'parent' || !student || courseFitsStudent(course, student))
     card.hidden = !(eligible && (!filters.category || card.dataset.cat === filters.category) && card.dataset.key.toLowerCase().includes(query))
   })
-  const originalOrder = new Map(courses.map((course, index) => [course.id, index]))
-  const direction = filters.sort.endsWith('desc') ? -1 : 1
-  cards.sort((left, right) => {
-    if (filters.sort === 'default') return originalOrder.get(left.dataset.courseId) - originalOrder.get(right.dataset.courseId)
-    const leftCourse = courseById(left.dataset.courseId)
-    const rightCourse = courseById(right.dataset.courseId)
-    const byName = courseDisplayTitle(leftCourse).localeCompare(courseDisplayTitle(rightCourse), 'zh-CN', { numeric: true })
-    const byGrade = compareGrades(courseEligibleGrades(leftCourse).join(' / ') || '所有年级', courseEligibleGrades(rightCourse).join(' / ') || '所有年级')
-    return direction * (filters.sort.startsWith('grade') ? byGrade || byName : byName || byGrade)
-  }).forEach((card) => card.parentElement.append(card))
+  const comparator = createCourseComparator(courses, { sort: filters.sort, titleOf: courseDisplayTitle, gradesOf: courseEligibleGrades })
+  cards.sort((left, right) => comparator(courseById(left.dataset.courseId), courseById(right.dataset.courseId))).forEach((card) => card.parentElement.append(card))
   if ($('#course-filter-empty')) $('#course-filter-empty').hidden = cards.some((card) => !card.hidden)
 }
 
 async function checkoutRequest(path, invoiceId) {
+  if (S.role !== 'admin' && invoiceHasDeletedCourse(S.invoices.find((item) => item.id === invoiceId))) throw new Error('相关课程已删除，付款操作已关闭')
   if (!isProductionConnected) throw new Error('本地演示不收取实际款项，请在 Stripe 测试环境测试')
   const supabase = await getSupabase()
   const { data: { session } } = await supabase.auth.getSession()
@@ -3093,6 +3411,8 @@ async function cancelStripeCheckout(invoiceId, button) {
 }
 
 function paymentPanel(total, invoiceId) {
+  const historicalInvoice = S.invoices.find((item) => item.id === invoiceId)
+  if (S.role !== 'admin' && invoiceHasDeletedCourse(historicalInvoice)) return '<p class="course-readonly-notice">相关课程已标记为已删除，此账单仅供查看，付款和 Credit 操作已关闭。</p>'
   const invoice = S.invoices.find((item) => item.id === invoiceId)
   const balance = Math.max(0, (invoice?.total ?? total) - (invoice?.paid || 0))
   if (!balance) return `<div class="demo-payment"><div><strong>账单已付清</strong>${invoice?.credit ? `<p>Credit 已抵扣 ${usd(invoice.credit)}</p>` : ''}</div></div>`
@@ -3116,6 +3436,12 @@ function paymentPanel(total, invoiceId) {
 
 function modalBind(course) {
   const modal = $('#modal')
+  $('#transport-destination-form')?.addEventListener('submit', handleTransportDestinationSubmit)
+  $('#destination-copy-source')?.addEventListener('change', (event) => copyDestinationToForm(event.target.value))
+  $('#destination-term')?.addEventListener('change', (event) => {
+    $('#destination-copy-source').innerHTML = destinationCopyOptions(event.target.value)
+  })
+  $$('[data-course-delete]').forEach((button) => button.onclick = () => beginCourseDeletion(button))
   $('#course-copy-source')?.addEventListener('change', (event) => copyCourseToForm(event.target.value))
   $('#course-term')?.addEventListener('change', (event) => {
     $('#term-billing-months').value = termBillingMonths(event.target.value)
@@ -3168,6 +3494,7 @@ function modalBind(course) {
     }
   })
   $('#next').onclick = async () => {
+    if (courseIsDeleted(courseById(course.id))) return toast('课程已删除，无法继续申请')
     step += 1
     $$('.steps span').forEach((item, index) => item.classList.toggle('active', index < step))
     if (step === 2) {
@@ -3287,6 +3614,8 @@ async function updateApplication(payload) {
   }
   const app = S.applications.find((item) => item.id === id)
   if (!app) return
+  if (S.role !== 'admin' && applicationHasDeletedCourse(app)) return toast('相关课程已删除，当前仅可查看历史记录')
+  if (['openpay', 'finalize'].includes(action) && app.courseIds.some((courseId) => courseIsDeleted(courseById(courseId)))) return toast('申请包含已删除课程，请先处理该申请')
   const statusByAction = {
     submit: 'submitted',
     review: 'under_review',
@@ -3384,7 +3713,7 @@ async function updateApplication(payload) {
     })
     invoiceItems.push({ description: 'Registration fee', amount: 50 })
     const transport = activeTransportForStudent(app.studentId)
-    const transportTotal = transport ? transportAmountForSchool(transport.schoolName, plan === 'monthly' ? 'monthly' : 'semester') : 0
+    const transportTotal = transport ? transportCharge(transport, plan) : 0
     if (transportTotal) invoiceItems.push({ description: `${transport.schoolName} ${plan === 'monthly' ? 'monthly transport' : 'semester transport'}`, amount: transportTotal })
     const total = invoiceItems.reduce((sum, item) => sum + item.amount, 0)
     const existingInvoice = invoiceForApplication(app)
@@ -3538,8 +3867,7 @@ async function init() {
     S.user = user
     if (user) {
       const profile = await ensureCurrentUserProfile(user)
-      S.role = profile?.role || 'parent'
-      S.page = defaultPageForRole(S.role)
+      applyPortalIdentity(profile)
       await refreshRemoteData()
       applyLocalRouteOverride({ includePage: true })
     }

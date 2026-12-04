@@ -1,6 +1,6 @@
 import Stripe from 'stripe'
 import { randomUUID } from 'node:crypto'
-import { billingClients, authenticatedUser, invoiceAmountDue } from '../../../src/server/billing.js'
+import { billingClients, authenticatedUser, invoiceAmountDue, assertInvoiceCoursesActive } from '../../../src/server/billing.js'
 
 export const runtime = 'nodejs'
 
@@ -17,7 +17,7 @@ export async function POST(request) {
     const { data: invoice, error } = await db.from('invoices').select('*, applications(status)').eq('id', invoiceId).maybeSingle()
     if (error) throw error
     let amount
-    try { amount = invoiceAmountDue(invoice, user.id, invoice?.applications?.status) }
+    try { amount = invoiceAmountDue(invoice, user.id, invoice?.applications?.status); await assertInvoiceCoursesActive(db, invoice) }
     catch (validation) { return Response.json({ error: validation.message }, { status: 403 }) }
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY)
     if (invoice.stripe_checkout_session_id?.startsWith('pending:')) {

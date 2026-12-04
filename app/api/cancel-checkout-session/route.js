@@ -1,5 +1,5 @@
 import Stripe from 'stripe'
-import { billingClients, authenticatedUser } from '../../../src/server/billing.js'
+import { billingClients, authenticatedUser, assertInvoiceCoursesActive } from '../../../src/server/billing.js'
 
 export async function POST(request) {
   try {
@@ -7,10 +7,14 @@ export async function POST(request) {
     const user = await authenticatedUser(request, auth)
     if (!user) return Response.json({ error: '请先登录' }, { status: 401 })
     const { invoiceId } = await request.json()
-    const { data: invoice, error } = await db.from('invoices').select('parent_id, stripe_checkout_session_id').eq('id', invoiceId).maybeSingle()
+    const { data: invoice, error } = await db.from('invoices').select('parent_id, application_id, enrollment_id, stripe_checkout_session_id').eq('id', invoiceId).maybeSingle()
     if (error) throw error
     const { data: profile } = await db.from('profiles').select('role').eq('id', user.id).single()
     if (!invoice || (invoice.parent_id !== user.id && profile?.role !== 'admin')) return Response.json({ error: 'Invoice unavailable' }, { status: 403 })
+    if (profile?.role !== 'admin') {
+      try { await assertInvoiceCoursesActive(db, invoice) }
+      catch (error) { return Response.json({ error: error.message }, { status: 403 }) }
+    }
     const id = invoice.stripe_checkout_session_id
     if (!id) return Response.json({ cancelled: true })
     if (id.startsWith('pending:')) return Response.json({ error: '结账正在创建，请稍后重试' }, { status: 409 })
