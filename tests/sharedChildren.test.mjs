@@ -163,7 +163,11 @@ test('Checkout requires the server-confirmed invoice permission and fails closed
   const invoice={parent_id:'owner',status:'unpaid',total_cents:10000,paid_cents:0}
   assert.throws(()=>invoiceAmountDue(invoice,'other'),/unavailable/)
   assert.equal(invoiceAmountDue(invoice,'other',null,true),10000)
-  assert.equal(await sharedInvoiceAccess({rpc:async()=>({data:true})},'invoice','other'),true)
+  assert.equal(await sharedInvoiceAccess({rpc:async(name,args)=>{
+    assert.equal(name,'invoice_payment_access_for')
+    assert.deepEqual(args,{p_invoice:'invoice',p_parent:'other'})
+    return {data:true}
+  }},'invoice','other'),true)
   assert.equal(await sharedInvoiceAccess({rpc:async()=>({data:false})},'invoice','other'),false)
   await assert.rejects(sharedInvoiceAccess({rpc:async()=>({error:new Error('offline')})},'invoice','other'),/核对账单共享权限/)
 })

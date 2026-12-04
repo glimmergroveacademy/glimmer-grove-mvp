@@ -83,7 +83,7 @@ test('Mail failures are recorded, existing passwords remain unchanged, and profi
     if (failure) await assert.rejects(run(), failure==='reserve'?/资料不完整/:failure==='mail'?/SMTP failed/:/记录更新失败/)
     else assert.deepEqual(await run(),{sent:true})
     assert.equal(calls.some(c=>c.name==='mail'),failure!=='reserve')
-    assert.deepEqual(calls[0].args,{p_email:'recipient@example.test',p_student_ids:['selected-child']})
+    assert.deepEqual(calls[0].args,{p_email:'recipient@example.test',p_student_ids:['selected-child'],p_permission:'view'})
     if (failure!=='reserve') {
       assert.deepEqual(calls[1].args,{email:'recipient@example.test',options:{shouldCreateUser:true,emailRedirectTo:'https://school.example.test/parent-join'}})
       assert.equal(calls[2].args.p_sent,failure!=='mail')

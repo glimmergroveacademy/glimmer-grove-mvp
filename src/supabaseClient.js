@@ -45,9 +45,9 @@ export async function loadPortalData({ role, userId } = {}) {
   ])
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
   if (role !== 'parent') return data
-  const { data: studentIds, error: accessError } = await supabase.rpc('my_accessible_student_ids')
-  if (accessError) throw new Error('暂时无法核对孩子共享权限，请刷新后重试')
-  return parentViewData(data, userId, studentIds || [])
+  const [access, permissions] = await Promise.all([supabase.rpc('my_accessible_student_ids'), supabase.rpc('my_student_permissions')])
+  if (access.error || permissions.error) throw new Error('暂时无法核对孩子共享权限，请刷新后重试')
+  return { ...parentViewData(data, userId, access.data || []), studentPermissions: permissions.data || {} }
 }
 
 export async function sendPortalMessage({ parentId, body, senderRole }) {
@@ -754,7 +754,7 @@ export async function submitParentApplication({ user, student, course, note, bus
   if (!term) throw new Error('No active term found. Run supabase/seed.sql in Supabase SQL Editor first.')
 
   if (!student.id) throw new Error('请先添加孩子档案，再提交申请')
-  const { data: allowed, error: accessError } = await supabase.rpc('can_manage_student', { p_student: student.id })
+  const { data: allowed, error: accessError } = await supabase.rpc('can_edit_student', { p_student: student.id })
   if (accessError || !allowed) throw new Error('您没有管理此孩子的权限，请刷新后重试')
   const { data: existingStudent, error: existingStudentError } = await supabase.from('students').select('id,parent_id').eq('id', student.id).single()
   if (existingStudentError) throw existingStudentError

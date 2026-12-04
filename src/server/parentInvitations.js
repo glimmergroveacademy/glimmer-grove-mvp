@@ -1,7 +1,7 @@
-export async function sendParentInvitation({ caller, mailer, email, studentIds, siteUrl }) {
+export async function sendParentInvitation({ caller, mailer, email, studentIds, permission = 'view', siteUrl }) {
   const redirect = new URL('/parent-join', siteUrl)
   if (!['http:', 'https:'].includes(redirect.protocol)) throw new Error('网站地址配置不正确')
-  const { data: invitation, error } = await caller.rpc('reserve_parent_invitation', { p_email: email, p_student_ids: studentIds })
+  const { data: invitation, error } = await caller.rpc('reserve_parent_invitation', { p_email: email, p_student_ids: studentIds, p_permission: permission })
   if (error) throw error
   // New accounts verify this email, then complete their own required profile.
   // Existing accounts retain their login. Access is granted only on acceptance.

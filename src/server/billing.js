@@ -17,7 +17,7 @@ export async function authenticatedUser(request, auth) {
 }
 
 export async function sharedInvoiceAccess(db, invoiceId, userId) {
-  const { data, error } = await db.rpc('invoice_access_for', { p_invoice: invoiceId, p_parent: userId })
+  const { data, error } = await db.rpc('invoice_payment_access_for', { p_invoice: invoiceId, p_parent: userId })
   if (error) throw new Error('暂时无法核对账单共享权限，请稍后重试')
   return data === true
 }

@@ -120,6 +120,17 @@ each guardian can apply only their own credit to a shared child's invoice.
 Mismatched invoice/application/enrollment child references fail closed. Sharing
 is enforced in database policies, atomic save RPCs and server checkout routes.
 
+Apply `supabase/migrations/20261204060000_parent_permission_levels.sql` next for
+one permission tier per invited parent across all children shared by that owner.
+New invitations default to `view`; `pay` also permits checkout and spending one's
+own credit; `manage` also permits child edits, course applications, transport
+requests and class messages. Sharing selections remain per child; the tier is
+set only on the invited parent and is inherited by future shared children.
+The owner can change it under My profile, immediately affecting all those children.
+Existing full-management shares retain `manage` on migration. Read access stays
+independent of write/payment access; RLS, RPC triggers and server payment checks
+enforce the same levels. Renamed implementation helpers are not client-callable.
+
 Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
 contact migration to enable manual invitations and additive teacher membership.
 Creating or editing a teacher never sends email. Admins use Send invitation or

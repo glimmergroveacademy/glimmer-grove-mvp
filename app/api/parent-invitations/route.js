@@ -13,10 +13,11 @@ export async function POST(request) {
     const caller = createClient(url, key, { ...options, global: { headers: { Authorization: `Bearer ${token}` } } })
     const { data, error } = await caller.auth.getUser(token)
     if (error || !data.user) return Response.json({ error: '登录已过期，请重新登录' }, { status: 401 })
-    const { email, studentIds } = await request.json()
+    const { email, studentIds, permission = 'view' } = await request.json()
     if (typeof email !== 'string' || email.length > 254) return Response.json({ error: '请填写有效的家长邮箱' }, { status: 400 })
     if (!Array.isArray(studentIds) || !studentIds.length || studentIds.length > 100 || studentIds.some(id => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) return Response.json({ error: '请选择要共享的孩子' }, { status: 400 })
-    return Response.json(await sendParentInvitation({ caller, mailer: createClient(url, key, options), email, studentIds, siteUrl }))
+    if (!['view','pay','manage'].includes(permission)) return Response.json({ error: '请选择有效的家长权限' }, { status: 400 })
+    return Response.json(await sendParentInvitation({ caller, mailer: createClient(url, key, options), email, studentIds, permission, siteUrl }))
   } catch (error) {
     return Response.json({ error: error.message || '邀请发送失败，请稍后重试' }, { status: 400 })
   }
