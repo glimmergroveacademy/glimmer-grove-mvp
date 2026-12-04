@@ -173,15 +173,25 @@ export async function updateTransportRequestStatus({ requestId, status }) {
   return data
 }
 
-export async function saveTeacher({ id, fullName, email, phone, wechat, active = true }) {
+export async function saveTeacher({ id, fullName, preferredName, email, phone, wechat, active = true }) {
   if (!email?.trim()) throw new Error('请填写老师邮箱')
   if (!phone?.trim()) throw new Error('请填写老师电话')
   const supabase = await getSupabase()
-  const payload = { full_name: fullName, email: email.trim(), phone: phone.trim(), wechat: wechat?.trim() || '', active: Boolean(active) }
+  const payload = { full_name: fullName, preferred_name: preferredName?.trim() || '', email: email.trim(), phone: phone.trim(), wechat: wechat?.trim() || '', active: Boolean(active) }
   const query = id
     ? supabase.from('teachers').update(payload).eq('id', id)
     : supabase.from('teachers').insert(payload)
   const { data, error } = await query.select('*').single()
+  if (error) throw error
+  return data
+}
+
+export async function saveMyTeacherProfile({ phone, wechat, preferredName }) {
+  if (!phone?.trim()) throw new Error('请填写老师电话')
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.rpc('update_my_teacher_profile', {
+    p_phone: phone.trim(), p_wechat: wechat?.trim() || '', p_preferred_name: preferredName?.trim() || ''
+  })
   if (error) throw error
   return data
 }

@@ -5,6 +5,8 @@ import { copyableTermIds } from './src/courseCopy.js'
 import { createCourseComparator, compareCourseGrades } from './src/courseSorting.js'
 import { transportPricing, transportCharge } from './src/transportPricing.js'
 import { accountRoles } from './src/portalRoles.js'
+import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
+import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
 import {
   ensureCurrentUserProfile,
   getAuthState,
@@ -15,6 +17,7 @@ import {
   confirmCourseDeletion,
   saveStudentProfile,
   saveTeacher,
+  saveMyTeacherProfile,
   saveTerm,
   getSupabase,
   signInParent,
@@ -38,13 +41,6 @@ import {
 let courses = []
 
 const weeklyHomework = []
-
-const roster = [
-  ['Allison Wang', 'Grade 1', 'Ian / Shiqian', 'Cactus Ranch Elementary', '无'],
-  ['Mia Chen', 'Grade 1', 'Sophia / David', 'Elsa England', '花生'],
-  ['Leo Zhang', 'Kindergarten', 'Amy', 'Great Oak', '无'],
-  ['Emma Liu', 'Grade 1', 'Kevin / Lisa', 'Sommer', '乳糖']
-]
 
 const urlParams = new URLSearchParams(window.location.search)
 const routeOverrideAllowed = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
@@ -99,7 +95,7 @@ const S = {
 const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
   parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['camp', '⛺', 'Camp'], ['gallery', '✎', '作业'], ['transport', '🚗', '接送'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
-  teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息']],
+  teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息'], ['teacher-profile', '⚙', '我的资料']],
   admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['transport', '🚗', '接送'], ['courses', '📚', '课程'], ['camp', '⛺', 'Camp'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
 const messageBadgeCount = () => {
@@ -231,6 +227,7 @@ const root = $('#root')
 const modeLabel = () => isProductionConnected ? 'Supabase connected' : 'Demo data'
 const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe Checkout' : config.paymentMode === 'zelle' ? 'QuickPay / Zelle manual confirmation' : 'Demo checkout'
 const courseById = (id) => courses.find((course) => course.id === id)
+const courseTeacherName = (course) => teacherDisplayName(teacherForCourse(S.teachers, course), S.role, course?.teacher || 'TBD')
 const courseIsDeleted = (course) => Boolean(course?.deletedAt || course?.deleted_at || course?.status === 'deleted')
 const isCamp = (course) => String(course?.cat || '').toLowerCase() === 'camp'
 const catalogKey = () => S.page === 'camp' ? 'camp' : 'courses'
@@ -239,7 +236,7 @@ const courseVisualByCategory = (category) => ({
   数学: ['数', 'sage'],
   美术: ['艺', 'terracotta'],
   舞蹈: ['舞', 'moon'],
-  音乐: ['♪', 'moon'],
+  音乐: ['乐', 'moon'],
   阅读: ['读', 'sage'],
   课后班: ['拾', 'terracotta'],
   Camp: ['月', 'moon']
@@ -563,10 +560,7 @@ const teacherCourses = () => {
   const teacher = currentTeacher()
   return teacher ? courses.filter((course) => !courseIsDeleted(course) && course.teacherId === teacher.id) : []
 }
-const teacherEnrollments = () => {
-  const teacher = currentTeacher()
-  return teacher ? S.enrollments.filter((enrollment) => enrollment.teacherId === teacher.id && !courseIsDeleted(courseById(enrollment.courseId))) : []
-}
+const teacherEnrollments = () => teacherRosterEnrollments(currentTeacher(), courses, S.enrollments)
 const adminMessageThreadId = (parentId = S.user?.id || 'demo-parent') => `admin:${parentId}`
 const schoolSenderNames = ['学校管理员', '招生办公室', 'Office']
 const messageSideFromRole = (role) => ['admin', 'teacher'].includes(role) ? 'school' : 'parent'
@@ -577,12 +571,15 @@ const inferLocalMessageRole = (message) => {
   return message?.[4] && ['admin', 'teacher'].includes(S.role) ? S.role : 'parent'
 }
 const localMessageBubble = (message) => {
-  const side = messageSideFromRole(inferLocalMessageRole(message))
-  return `<div class="message ${side}"><small>${message[1]} · ${message[2]}</small><p>${message[3]}</p></div>`
+  const role = inferLocalMessageRole(message)
+  const side = messageSideFromRole(role)
+  const name = role === 'teacher' ? teacherSenderDisplayName(S.teachers, { senderId: message[6], senderName: message[1] }, S.role) : message[1]
+  return `<div class="message ${side}"><small>${escapeHtml(name || '')} · ${message[2]}</small><p>${message[3]}</p></div>`
 }
 const portalMessageBubble = (message) => {
   const side = messageSideFromRole(message.senderRole || (message.senderId === S.user?.id ? S.role : 'parent'))
-  return `<div class="message ${side}"><small>${message.senderName} · ${message.timeLabel}</small><p>${message.body}</p></div>`
+  const name = message.senderRole === 'teacher' ? teacherSenderDisplayName(S.teachers, message, S.role) : message.senderName
+  return `<div class="message ${side}"><small>${escapeHtml(name || '')} · ${message.timeLabel}</small><p>${message.body}</p></div>`
 }
 const parentConversationTitle = (parentId, fallbackParent = '家长') => {
   const children = S.students
@@ -610,7 +607,7 @@ const messageThreads = () => {
     id: `course:${course.id}`,
     type: 'course',
     title: courseDisplayTitle(course),
-    subtitle: `${course.teacher || '老师'} · 班级群消息`,
+    subtitle: `${escapeHtml(courseTeacherName(course))} · 班级群消息`,
     icon: courseVisual(course).icon || courseDisplayTitle(course)[0] || '班',
     course
   }))
@@ -755,6 +752,7 @@ function page() {
     gallery: galleryPage,
     billing: billingPage,
     teacher: teacherPage,
+    'teacher-profile': teacherProfilePage,
     teachers: teachersPage,
     terms: termsPage,
     roster: rosterPage,
@@ -932,7 +930,8 @@ function remotePortalMessageTuple(message) {
     message.timeLabel,
     message.body,
     1,
-    message.senderRole
+    message.senderRole,
+    message.senderId
   ]
 }
 
@@ -944,7 +943,8 @@ function mapRemoteCourseMessage(message) {
     new Date(message.created_at).toLocaleString(),
     message.body,
     1,
-    message.sender_role
+    message.sender_role,
+    message.sender_id
   ]
 }
 
@@ -1193,7 +1193,7 @@ function courseCard(course) {
   return `<article class="course-card" data-course-id="${course.id}" data-cat="${course.cat}" data-key="${escapeHtml(`${course.title} ${course.en}`)}">
     <div class="course-cover ${visual.color}"><span>${visual.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${course.desc}</p>
-      <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${course.teacher}</li><li>${courseEligibleGrades(course).join(' / ') || '所有年级'}</li></ul>
+      <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${escapeHtml(courseTeacherName(course))}</li><li>${courseEligibleGrades(course).join(' / ') || '所有年级'}</li></ul>
       <div class="course-footer"><div><strong>${usd(courseSemesterTuition(course, months))} / semester</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseMonthlyTuition(course))} / month</strong>` : ''}<small>${billingNote}</small></div>
         ${S.role === 'admin' ? deleted ? '<div class="admin-actions"><span class="status deleted">已删除</span></div>' : `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? 'open' : 'closed'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : deleted ? '' : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
@@ -1260,13 +1260,14 @@ function galleryPage() {
   const stock = [['月饼制作', '#b77c52', '月'], ['中文故事时间', '#487565', '书'], ['秋日手工', '#c3935b', '秋'], ['户外探索', '#557c55', '行'], ['趣味数学', '#496b82', '数'], ['点心时间', '#a45d4c', '点']]
   const homeworkRows = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId))).map((homework) => {
     const course = courseById(homework.courseId)
+    const teacherName = courseTeacherName(course || { teacher: homework.teacher })
     const published = Boolean(homework.summary?.trim())
-    const body = `${homework.title}\n${course?.title || ''} · ${homework.teacher}\n本周 9/21-9/27\n\n${homework.summary || '老师尚未发布本周作业。'}\n\nVisible after sign-in only; homework is not sent by email.`
+    const body = `${homework.title}\n${course?.title || ''} · ${teacherName}\n本周 9/21-9/27\n\n${homework.summary || '老师尚未发布本周作业。'}\n\nVisible after sign-in only; homework is not sent by email.`
     return `<article class="homework-item">
       <div class="course-symbol ${course?.color || 'sun'}">${course?.icon || '作'}</div>
       <div>
         <strong>${homework.title}</strong>
-        <span>${course?.title || '课程'} · ${homework.teacher} · ${homework.due}</span>
+        <span>${course?.title || '课程'} · ${escapeHtml(teacherName)} · ${homework.due}</span>
         <p>${published ? homework.summary : '老师尚未发布本周作业。发布后家长登录即可查看和下载。'}</p>
       </div>
       ${published ? `<a class="button secondary" href="data:text/plain;charset=utf-8,${encodeURIComponent(body)}" download="${homework.filename}">下载</a>` : '<span class="status pending">未发布</span>'}
@@ -1438,13 +1439,13 @@ function teacherPage() {
   const ownCourses = teacherCourses()
   const ownEnrollments = teacherEnrollments()
   const teacherCourseOptions = ownCourses.map((course) => `<option value="${course.id}">${courseDisplayTitle(course)}</option>`).join('')
-  const latestHomework = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId)) && homework.summary?.trim()).slice().reverse()
+  const latestHomework = S.homework.filter((homework) => ownCourses.some((course) => course.id === homework.courseId) && homework.summary?.trim()).slice().reverse()
   if (isProductionConnected && !teacher) {
     return `${head('TEACHER WORKSPACE', '老师工作台', '请联系管理员把你的登录邮箱添加到老师管理。')}
       <section class="card"><div class="section-title"><div><h2>未绑定老师资料</h2><p>当前登录邮箱：${S.user?.email || 'unknown'}</p></div></div><p class="tiny">管理员需要在“老师管理”里新增老师，并填写同一个 email，然后在课程管理中把课程分配给这位老师。</p></section>`
   }
-  return `${head('TEACHER WORKSPACE', '老师工作台', `${teacher?.full_name || '老师'} 只能看到自己负责的课程和学生。`)}
-    <div class="stat-grid">${stat('册', '我的课程', String(ownCourses.length), '已分配课程', 'green')}${stat('人', '我的学生', String(ownEnrollments.length || roster.length), '正式报名名单', 'gold')}${stat('◌', '消息', '可用', '家校沟通', 'rust')}</div>
+  return `${head('TEACHER WORKSPACE', '老师工作台', `${teacher?.full_name || '老师'} 只能看到自己负责的课程和学生。`, '<button class="button primary" data-page="teacher-profile">编辑我的资料</button>')}
+    <div class="stat-grid">${stat('册', '我的课程', String(ownCourses.length), '已分配课程', 'green')}${stat('人', '我的学生', String(rosterStudentCount(ownEnrollments)), '正式报名学生', 'gold')}${stat('◌', '消息', '可用', '家校沟通', 'rust')}</div>
     <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2><span>日</span></div>${ownCourses.map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="messages"><b>◌</b><strong>打开消息</strong><span>查看家校沟通</span></button></div></section>
     <section class="two-col">
       <form class="card auth-form" id="homework-form">
@@ -1462,9 +1463,26 @@ function teacherPage() {
     </section>`
 }
 
+function teacherProfilePage() {
+  if (S.role !== 'teacher') return '<section class="card"><p class="muted">请切换至教师端查看我的资料。</p></section>'
+  const teacher = currentTeacher()
+  if (!teacher) return `${head('MY PROFILE', '我的资料', '管理自己的联系方式和家长端显示名。')}<section class="card"><p class="muted">尚未找到已启用并绑定的老师资料，请联系管理员。</p></section>`
+  return `${head('MY PROFILE', '我的资料', '姓名、邮箱和启用状态由管理员维护。')}
+    <section class="card"><form class="auth-form" id="teacher-self-profile-form">
+      <div class="form-grid"><label>姓名<input class="field-input" value="${escapeHtml(teacher.full_name || '')}" readonly></label><label>邮箱<input class="field-input" value="${escapeHtml(teacher.email || '')}" readonly></label></div>
+      <label>状态<input class="field-input" value="${teacher.active ? 'Active（启用）' : 'Inactive（停用）'}" readonly></label>
+      <label>电话（必填）<input class="field-input" id="my-teacher-phone" type="tel" required autocomplete="tel" value="${escapeHtml(teacher.phone || '')}"></label>
+      <label>微信（选填）<input class="field-input" id="my-teacher-wechat" value="${escapeHtml(teacher.wechat || '')}"></label>
+      <label>家长端显示名（Preferred name，选填）<input class="field-input" id="my-teacher-preferred-name" value="${escapeHtml(teacher.preferred_name || '')}" placeholder="例如 Mrs. Shen"></label>
+      <p class="muted">家长端的课程、消息和作业使用此称呼；留空时显示“老师”。</p>
+      <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" type="submit">保存我的资料</button></div>
+    </form></section>`
+}
+
 function teachersPage() {
   const rows = S.teachers.map((teacher) => [
     escapeHtml(teacher.full_name),
+    escapeHtml(teacher.preferred_name || '未填写（家长端显示“老师”）'),
     escapeHtml(teacher.email || '未填写'),
     escapeHtml(teacher.phone || '待补填'),
     escapeHtml(teacher.wechat || '未填写'),
@@ -1477,7 +1495,7 @@ function teachersPage() {
     `<div class="admin-actions"><button class="button secondary compact-action" data-teacher-edit="${escapeHtml(teacher.id)}">编辑</button><button class="button secondary compact-action" data-teacher-invite="${escapeHtml(teacher.id)}" ${!teacher.active || !teacher.email?.trim() || !teacher.phone?.trim() || Date.now()-Date.parse(teacher.invitation_requested_at || '1970-01-01') < 60000 ? 'disabled' : ''}>${teacher.invitation_sent_at || teacher.invitation_accepted_at ? '重新发送邀请' : '发送邀请'}</button></div>`
   ])
   return `${head('TEACHERS', '老师管理', '创建老师资料，并在课程管理中把老师分配到课程。', '<button class="button primary" data-teacher-new>＋ 新增老师</button>')}
-    <section class="card table-card"><div class="section-title"><div><h2>老师列表</h2><p>${S.teachers.length} 位老师 · 保存资料后可手动发送邀请，老师用该邮箱激活。已有家长账号可共用。</p><p>可重复发送，每次至少间隔 1 分钟；重新发送后请使用最新邮件中的链接。</p></div></div>${table(rows, ['老师', 'Email', '电话', '微信', '账号绑定', '负责课程', '状态', '邀请', '操作'])}</section>`
+    <section class="card table-card"><div class="section-title"><div><h2>老师列表</h2><p>${S.teachers.length} 位老师 · 保存资料后可手动发送邀请，老师用该邮箱激活。已有家长账号可共用。</p><p>可重复发送，每次至少间隔 1 分钟；重新发送后请使用最新邮件中的链接。</p></div></div>${table(rows, ['老师全名', '家长端显示名', 'Email', '电话', '微信', '账号绑定', '负责课程', '状态', '邀请', '操作'])}</section>`
 }
 
 function termsPage() {
@@ -1499,15 +1517,13 @@ function termsPage() {
 
 function compactCourse(course) {
   const visual = courseVisual(course)
-  return `<div class="compact-course"><div class="course-symbol ${visual.color}">${visual.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>◷ ${courseDisplayTime(course)}</span><small>${course.teacher}</small></div><b>›</b></div>`
+  return `<div class="compact-course"><div class="course-symbol ${visual.color}">${visual.icon}</div><div><strong>${courseDisplayTitle(course)}</strong><span>◷ ${courseDisplayTime(course)}</span><small>${escapeHtml(courseTeacherName(course))}</small></div><b>›</b></div>`
 }
 
 function rosterPage() {
-  const teacher = currentTeacher()
-  const rows = isProductionConnected && teacher
-    ? teacherEnrollments().map((enrollment) => [enrollment.student, enrollment.grade, enrollment.courseTitle, enrollment.school, enrollment.allergies, `<span class="status paid">${enrollment.status}</span>`])
-    : roster.map((row) => [row[0], row[1], 'Demo Course', row[3], row[4], '<span class="status paid">已签到</span>'])
-  return `${head('CLASS ROSTER', '班级名单', '老师端只显示自己负责课程里的正式报名学生。')}<section class="card"><div class="section-title"><div><h2>学生名单</h2><p>${rows.length} 名学生</p></div><button class="button primary" data-toast="今日签到已保存">✓ 完成签到</button></div>${rows.length ? table(rows, ['学生', '年级', '课程', '学校', '过敏信息', '状态']) : '<p class="muted">暂无正式报名学生。管理员确认收款后会生成 roster。</p>'}</section>`
+  const enrollments = teacherEnrollments()
+  const rows = enrollments.map((enrollment) => [enrollment.student, enrollment.grade, courseDisplayTitle(courseById(enrollment.courseId)) || enrollment.courseTitle, enrollment.school, enrollment.allergies, '<span class="status paid">正式报名</span>'])
+  return `${head('CLASS ROSTER', '班级名单', '老师端只显示自己负责课程里的正式报名学生。')}<section class="card"><div class="section-title"><div><h2>学生名单</h2><p>${rosterStudentCount(enrollments)} 名学生 · ${rows.length} 条课程报名</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '学校', '过敏信息', '状态']) : '<p class="muted">暂无正式报名学生。管理员确认收款并完成入班后，名单会显示在这里。</p>'}</section>`
 }
 
 function adminPage() {
@@ -1872,7 +1888,7 @@ function studentModal(student = {}) {
 
 function courseModal(course = {}) {
   const camp = isCamp(course)
-  const teacherOptions = ['<option value="">TBD</option>'].concat(S.teachers.map((teacher) => `<option value="${teacher.id}" ${course.teacherId === teacher.id ? 'selected' : ''}>${teacher.full_name}</option>`)).join('')
+  const teacherOptions = ['<option value="">TBD</option>'].concat(S.teachers.map((teacher) => `<option value="${teacher.id}" ${course.teacherId === teacher.id ? 'selected' : ''}>${escapeHtml(teacher.full_name)}</option>`)).join('')
   const terms = availableTerms()
   const selectedTerm = terms.find((term) => term.id === (course.termId || S.termFilter)) || activeTerm()
   const termOptions = terms.map((term) => `<option value="${term.id}" ${selectedTerm?.id === term.id ? 'selected' : ''}>${term.name || `${term.year} ${term.season}`}</option>`).join('')
@@ -1953,6 +1969,7 @@ function teacherModal(teacher = {}) {
     <form class="modal-content auth-form" id="teacher-form">
       <input id="teacher-id" type="hidden" value="${escapeHtml(teacher.id || '')}">
       <label>老师姓名<input class="field-input" id="teacher-name" required value="${escapeHtml(teacher.full_name || '')}" placeholder="Teacher full name"></label>
+      <label>家长端显示名（Preferred name，选填）<input class="field-input" id="teacher-preferred-name" value="${escapeHtml(teacher.preferred_name || '')}" placeholder="例如 Mrs. Shen"></label><p class="muted">家长端的课程、消息和作业使用此称呼；留空时显示“老师”。管理员和教师端仍显示全名。</p>
       <label>Email（必填）<input class="field-input" id="teacher-email" type="email" required value="${escapeHtml(teacher.email || '')}" placeholder="teacher@example.com"></label>
       ${teacher.profile_id ? '<p class="muted">修改邮箱或停用老师会取消教师身份绑定；启用后可向当前邮箱重新发送邀请。原有家长资料会保留。</p>' : ''}
       <label>电话（必填）<input class="field-input" id="teacher-phone" type="tel" required value="${escapeHtml(teacher.phone || '')}" autocomplete="tel"></label>
@@ -2130,6 +2147,7 @@ function bind() {
     render()
   })
   $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
+  $('#teacher-self-profile-form')?.addEventListener('submit', handleMyTeacherProfileSubmit)
   $('#credit-adjust-form')?.addEventListener('submit', handleCreditAdjustment)
   $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
   $$('[data-sign-out]').forEach((button) => button.addEventListener('click', handleSignOut))
@@ -2163,7 +2181,7 @@ function bind() {
       }
     } else {
       if (!S.thread && S.role === 'parent') S.thread = adminMessageThreadId()
-      S.messages.push([S.thread, classMessageSenderName(), '刚刚', body, 1, S.role])
+      S.messages.push([S.thread, classMessageSenderName(), '刚刚', body, 1, S.role, S.user?.id])
       render()
     }
   })
@@ -2377,6 +2395,7 @@ function backupDatasets() {
     teachers: S.teachers.map((teacher) => ({
       id: teacher.id,
       full_name: teacher.full_name,
+      preferred_name: teacher.preferred_name || '',
       email: teacher.email,
       phone: teacher.phone || '',
       wechat: teacher.wechat || '',
@@ -2872,6 +2891,29 @@ async function inviteTeacher(teacherId, button) {
   } catch (error) { toast(error.message || '邀请发送失败'); button.disabled = false }
 }
 
+async function handleMyTeacherProfileSubmit(event) {
+  event.preventDefault()
+  if (S.role !== 'teacher') return
+  const teacher = currentTeacher()
+  if (!teacher?.active) return toast('未找到已启用的本人老师资料，请联系管理员')
+  const submit = event.currentTarget.querySelector('[type="submit"]')
+  try {
+    const payload = {
+      phone: $('#my-teacher-phone').value.trim(), wechat: $('#my-teacher-wechat').value.trim(),
+      preferredName: $('#my-teacher-preferred-name').value.trim()
+    }
+    if (!payload.phone) throw new Error('请填写老师电话')
+    submit.disabled = true
+    if (isProductionConnected) {
+      const saved = await saveMyTeacherProfile(payload)
+      Object.assign(teacher, saved)
+      await refreshRemoteData()
+    } else Object.assign(teacher, { phone: payload.phone, wechat: payload.wechat, preferred_name: payload.preferredName })
+    render()
+    toast('我的资料已保存')
+  } catch (error) { toast(error.message || '资料保存失败'); submit.disabled = false }
+}
+
 async function handleTeacherSubmit(event) {
   event.preventDefault()
   if (S.role !== 'admin') return
@@ -2880,6 +2922,7 @@ async function handleTeacherSubmit(event) {
     const teacherPayload = {
       id: $('#teacher-id')?.value || undefined,
       fullName: $('#teacher-name')?.value.trim(),
+      preferredName: $('#teacher-preferred-name')?.value.trim(),
       email: $('#teacher-email')?.value.trim(),
       phone: $('#teacher-phone')?.value.trim(),
       wechat: $('#teacher-wechat')?.value.trim(),
@@ -2899,7 +2942,7 @@ async function handleTeacherSubmit(event) {
         Object.assign(teacher, { profile_id: null, invitation_id: null, invitation_requested_at: null, invitation_sent_at: null, invitation_accepted_at: null })
       }
       Object.assign(teacher, {
-        full_name: teacherPayload.fullName, email: teacherPayload.email || '', phone: teacherPayload.phone,
+        full_name: teacherPayload.fullName, preferred_name: teacherPayload.preferredName || '', email: teacherPayload.email || '', phone: teacherPayload.phone,
         wechat: teacherPayload.wechat || '', active: teacherPayload.active
       })
       courses.filter((course) => course.teacherId === teacherPayload.id).forEach((course) => { course.teacher = teacherPayload.fullName })
@@ -2908,6 +2951,7 @@ async function handleTeacherSubmit(event) {
       S.teachers.unshift({
         id: `teacher-${Math.floor(Math.random() * 9000 + 1000)}`,
         full_name: teacherPayload.fullName,
+        preferred_name: teacherPayload.preferredName || '',
         email: teacherPayload.email || '',
         phone: teacherPayload.phone,
         wechat: teacherPayload.wechat || '',

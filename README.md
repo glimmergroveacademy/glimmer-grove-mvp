@@ -20,6 +20,8 @@ current `glimmergroveacademy/glimmer-grove-mvp` Vercel project.
 - Parent/teacher class messaging
 - Private-class gallery UI with local photo previews
 - Teacher dashboard and roster
+- Teacher dashboard and roster share active enrollments; student totals count
+  each child once across assigned courses and never substitute example students.
 - Teacher homework/photo/video module shape for weekly updates
 - Admin dashboard, course management, applications and enrollment overview
 - Role switcher and responsive mobile navigation
@@ -65,6 +67,19 @@ Apply `supabase/migrations/20261204010200_teacher_contact_details.sql` when publ
 teacher editing. Admins can change name, email, phone, WeChat and active status.
 Email and phone are required on creation and edits; WeChat is optional. Existing
 teacher records remain intact and require missing contact details when next edited.
+
+Apply `supabase/migrations/20261204020000_teacher_preferred_name.sql` for the
+optional parent-facing teacher display name. Admins manage it in the teacher
+editor. Parent course cards, messages and homework (including downloads) use the
+preferred name, falling back to “老师” if blank. Admin course selectors and the
+teacher workspace continue to use the full name. No honorific is inferred.
+
+Apply `supabase/migrations/20261204020100_teacher_self_profile.sql` after the
+preferred-name migration for the teacher's My profile page. Active, linked
+teachers can update their own phone, WeChat and preferred name through a scoped
+RPC. Full name, email, active status, account binding and invitation fields remain
+admin-managed; the self-service endpoint never accepts a teacher ID. A teacher
+who is also a parent keeps their existing parent profile unchanged.
 
 Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
 contact migration to enable manual invitations and additive teacher membership.

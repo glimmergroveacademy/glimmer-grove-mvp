@@ -85,6 +85,7 @@ create table public.teachers (
   id uuid primary key default gen_random_uuid(),
   profile_id uuid unique references public.profiles(id) on delete set null,
   full_name text not null,
+  preferred_name text not null default '',
   email text not null default '' constraint teachers_email_required check (length(trim(email)) > 0),
   phone text constraint teachers_phone_required check (phone is not null and length(trim(phone)) > 0),
   wechat text not null default '',
