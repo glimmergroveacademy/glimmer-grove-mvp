@@ -100,4 +100,12 @@
 .portal-role-switch{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--green);white-space:nowrap}
 .portal-role-switch select{width:100px;height:36px;font-size:12px}
 [data-teacher-invite]:disabled{opacity:.5;cursor:not-allowed}
+.avatar-button{border:0;padding:0;overflow:hidden;flex-shrink:0}
+.avatar-button img{width:100%;height:100%;object-fit:cover}
+.avatar-button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.parent-profile-card{max-width:700px;margin-bottom:20px}
+.parent-avatar-editor{display:flex;align-items:center;flex-wrap:wrap;gap:16px;margin-bottom:10px}
+.parent-avatar-preview{width:96px;height:96px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:#d5a45c;color:#fff;font-size:28px;flex-shrink:0}
+.parent-avatar-preview img{width:100%;height:100%;object-fit:cover}
+.auth-form .parent-avatar-editor .button{display:inline-flex;margin:0 6px 4px 0}
 @media(max-width:650px){.portal-role-switch{font-size:0}.portal-role-switch select{font-size:12px;width:90px}.top-actions{gap:6px}}

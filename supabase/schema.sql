@@ -37,6 +37,8 @@ create table public.profiles (
   full_name text not null,
   email text not null default '',
   phone text,
+  avatar_path text not null default '',
+  parent_profile_completed_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

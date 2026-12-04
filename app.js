@@ -7,6 +7,7 @@ import { transportPricing, transportCharge } from './src/transportPricing.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
+import { parentProfileNeedsCompletion, parentProfileValues, prepareParentAvatar } from './src/parentProfile.js'
 import {
   ensureCurrentUserProfile,
   getAuthState,
@@ -18,6 +19,8 @@ import {
   saveStudentProfile,
   saveTeacher,
   saveMyTeacherProfile,
+  saveMyParentProfile,
+  parentAvatarUrl,
   saveTerm,
   getSupabase,
   signInParent,
@@ -72,6 +75,13 @@ const S = {
   confirmationEmail: '',
   loading: isProductionConnected,
   user: null,
+  parentAvatarUrl: '',
+  parentAvatarDraft: null,
+  parentAvatarBusy: false,
+  parentProfileSaving: false,
+  parentAvatarSequence: 0,
+  parentInvitations: [],
+  parentInvitationError: '',
   uploads: [],
   teachers: [],
   terms: [],
@@ -535,7 +545,8 @@ const parentProgress = (app) => {
   ]
 }
 const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
-const activeParentName = () => S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
+const ownParentProfile = () => S.user ? S.profiles.find((profile) => profile.id === S.user.id) : null
+const activeParentName = () => ownParentProfile()?.full_name || S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
 const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 const defaultPageForRole = (role) => role === 'admin' ? 'admin' : role === 'teacher' ? 'teacher' : 'home'
 
@@ -700,7 +711,7 @@ function shell() {
         <div class="top-title"><span>${labels[S.role]}</span><small>${termDisplayName()} · ${modeLabel()}</small></div>
         <div class="top-actions">
           ${S.roles.length > 1 ? `<label class="portal-role-switch">切换身份<select class="field-input" id="portal-role">${S.roles.map((role) => `<option value="${role}" ${role === S.role ? 'selected' : ''}>${labels[role]}</option>`).join('')}</select></label>` : ''}
-          <button class="icon-button bell">♢<i></i></button><div class="avatar">${initials(activeParentName())}</div>
+          <button class="icon-button bell">♢<i></i></button>${S.role === 'admin' ? `<div class="avatar">${escapeHtml(initials(activeParentName()))}</div>` : `<button class="avatar avatar-button" data-page="${S.role === 'parent' ? 'parent-profile' : 'teacher-profile'}" title="${S.role === 'parent' ? '我的资料' : '老师资料'}" aria-label="${S.role === 'parent' ? '我的资料' : '老师资料'}">${S.parentAvatarUrl || ownParentProfile()?.avatar_data_url ? `<img src="${escapeHtml(S.parentAvatarUrl || ownParentProfile().avatar_data_url)}" alt="我的头像">` : escapeHtml(initials(activeParentName()))}</button>`}
         </div>
       </header>
       <div class="page-wrap">${page()}</div>
@@ -727,7 +738,7 @@ function authScreen() {
       ${emailConfirmNotice}
       ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱 / Check your email</strong><span>确认邮件已发送至 ${escapeHtml(S.confirmationEmail)}。点击邮件中的确认链接后再登录；也请检查 Spam / Junk。</span></div>` : ''}
       <form id="auth-form" class="auth-form">
-        ${isSignup ? '<div class="form-grid"><label>Parent first name<input id="auth-first-name" required autocomplete="given-name" placeholder="First name"></label><label>Parent last name<input id="auth-last-name" required autocomplete="family-name" placeholder="Last name"></label></div><label>电话<input id="auth-phone" autocomplete="tel" placeholder="Phone"></label>' : ''}
+        ${isSignup ? '<div class="form-grid"><label>Parent first name<input id="auth-first-name" required autocomplete="given-name" placeholder="First name"></label><label>Parent last name<input id="auth-last-name" required autocomplete="family-name" placeholder="Last name"></label></div><label>电话（必填）<input id="auth-phone" type="tel" required autocomplete="tel" maxlength="60" placeholder="联系电话"></label>' : ''}
         <label>Email<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
         <label>Password<input id="auth-password" required type="password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" minlength="6" placeholder="至少 6 位"></label>
         <button class="button primary wide" type="submit">${isSignup ? '注册' : '登录'}</button>
@@ -742,9 +753,11 @@ function authScreen() {
 }
 
 function page() {
+  if (S.role === 'parent' && S.user && parentProfileNeedsCompletion(ownParentProfile())) return parentProfilePage()
   return ({
     home,
     children: childrenPage,
+    'parent-profile': parentProfilePage,
     'my-applications': parentApplicationsPage,
     courses: coursesPage,
     camp: () => coursesPage(true),
@@ -956,6 +969,10 @@ async function refreshRemoteData() {
   if (data.courses.length) courses = data.courses.map(mapRemoteCourse)
   S.terms = data.terms || []
   S.profiles = data.profiles || []
+  S.parentAvatarUrl = await parentAvatarUrl(ownParentProfile()?.avatar_path)
+  const invitationResult = await (await getSupabase()).rpc('my_parent_invitation_records')
+  S.parentInvitations = invitationResult.data || []
+  S.parentInvitationError = invitationResult.error ? '邀请记录暂时无法读取，请刷新后重试。' : ''
   S.students = data.students.map((student) => ({
     id: student.id,
     parentId: student.parent_id,
@@ -987,6 +1004,53 @@ async function refreshRemoteData() {
   ]
 }
 
+function parentProfilePage() {
+  if (S.role !== 'parent') return '<section class="card"><p class="muted">请切换至家长端查看家长资料。</p></section>'
+  if (!S.user) return '<section class="card"><p class="muted">请先登录后修改家长资料。</p></section>'
+  const profile = ownParentProfile() || {}
+  const needsCompletion = parentProfileNeedsCompletion(profile)
+  const email = S.user.email || profile.email || ''
+  return `${head('MY PROFILE', '我的资料', needsCompletion ? '首次进入家长端，请确认家长姓名和联系电话。' : '修改家长资料；老师档案和已有孩子资料会保留。')}
+    <section class="card parent-profile-card"><form class="auth-form" id="parent-profile-form">
+      <div class="parent-avatar-editor"><div class="parent-avatar-preview" id="parent-avatar-preview"></div><div><label class="button secondary" for="parent-avatar-file">选择头像</label><input id="parent-avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden><button class="button secondary" type="button" id="parent-avatar-remove">移除头像</button><p class="muted">支持 JPG、PNG、WebP，图片不超过 10 MB。</p></div></div>
+      <label>家长姓名（必填）<input class="field-input" id="parent-profile-name" required maxlength="200" autocomplete="name" value="${escapeHtml(profile.full_name || S.user.user_metadata?.full_name || '')}"></label>
+      <label>电话（必填）<input class="field-input" id="parent-profile-phone" type="tel" required maxlength="60" autocomplete="tel" value="${escapeHtml(profile.phone || '')}"></label>
+      <label>登录邮箱<input class="field-input" value="${escapeHtml(email)}" readonly></label>
+      <p class="muted">登录邮箱暂不支持自行修改，如需更换请联系管理员。</p>
+      <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">保存资料</button></div>
+    </form></section>
+    <section class="card parent-profile-card"><h2>邀请家长</h2><p class="muted">填写对方邮箱，对方通过邮件自行注册并完善资料。双方只保留邀请邮箱记录，不共享孩子、报名或账单。</p>
+    ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><button class="button secondary" type="submit">发送家长邀请</button></form>`}
+    ${S.parentInvitationError ? `<p role="alert">${escapeHtml(S.parentInvitationError)}</p>` : ''}
+    ${parentInvitationHistory(email)}</section>`
+}
+
+function parentInvitationHistory(email) {
+  const ownEmail = email.toLowerCase()
+  const records = (S.parentInvitations || []).filter(item => isProductionConnected || item.sender_email === ownEmail || item.recipient_email === ownEmail)
+  if (!records.length) return '<p class="muted">暂无邀请记录。</p>'
+  return `<ul>${records.map(item => {
+    const sent = item.direction ? item.direction === 'sent' : item.sender_email === ownEmail
+    return `<li>${sent ? '已邀请' : '邀请来自'}：${escapeHtml(item.email || (sent ? item.recipient_email : item.sender_email))}</li>`
+  }).join('')}</ul>`
+}
+
+function updateParentAvatarPreview() {
+  const container = $('#parent-avatar-preview')
+  if (!container) return
+  const source = S.parentAvatarDraft?.remove ? '' : S.parentAvatarDraft?.previewUrl || S.parentAvatarUrl || ownParentProfile()?.avatar_data_url || ''
+  container.innerHTML = source ? `<img src="${escapeHtml(source)}" alt="头像预览">` : `<span>${escapeHtml(initials(activeParentName()))}</span>`
+}
+
+function resetParentAvatarDraft() {
+  S.parentAvatarSequence++
+  if (S.parentAvatarDraft?.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(S.parentAvatarDraft.previewUrl)
+  S.parentAvatarDraft = null
+  S.parentAvatarBusy = false
+  const submit = $('#parent-profile-submit')
+  if (submit && !S.parentProfileSaving) submit.disabled = false
+}
+
 function home() {
   const apps = parentApplications()
   const children = new Set(apps.map((app) => app.studentId || app.student).filter(Boolean)).size
@@ -994,7 +1058,7 @@ function home() {
   const waiting = apps.filter((app) => ['submitted', 'under_review', 'accepted', 'waitlisted'].includes(app.status))
   return `${head('PARENT PORTAL', '申请与付款状态', '每个孩子、每个课程申请都有独立状态和付款入口。')}
     <section class="welcome-card">
-      <div><span class="pill light">✦ 下午好，${activeParentName()}</span><h1>${apps.length ? `${apps.length} 个当前申请` : '还没有申请'}</h1><p>${apps.length ? `${children || 1} 个孩子 · ${waiting.length} 个等待学校处理 · ${paymentOpen.length} 个付款待处理` : '请先添加孩子档案，再为孩子添加课程或接送申请。'}</p><button class="button cream" data-page="children">管理孩子 ›</button></div>
+      <div><span class="pill light">✦ 下午好，${escapeHtml(activeParentName())}</span><h1>${apps.length ? `${apps.length} 个当前申请` : '还没有申请'}</h1><p>${apps.length ? `${children || 1} 个孩子 · ${waiting.length} 个等待学校处理 · ${paymentOpen.length} 个付款待处理` : '请先添加孩子档案，再为孩子添加课程或接送申请。'}</p><button class="button cream" data-page="children">管理孩子 ›</button></div>
       <div class="tree-art"><span>审</span><i></i><i></i><i></i></div>
     </section>
     ${billingReminderCard()}
@@ -2128,10 +2192,20 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $('#parent-profile-form')?.addEventListener('submit', handleParentProfileSubmit)
+  $('#parent-profile-form')?.addEventListener('reset', () => { resetParentAvatarDraft(); updateParentAvatarPreview() })
+  $('#parent-invitation-form')?.addEventListener('submit', handleParentInvitationSubmit)
+  $('#parent-avatar-file')?.addEventListener('change', handleParentAvatarChange)
+  $('#parent-avatar-remove')?.addEventListener('click', () => {
+    if (S.parentProfileSaving) return
+    resetParentAvatarDraft(); S.parentAvatarDraft = { remove: true }; $('#parent-avatar-file').value = ''; updateParentAvatarPreview()
+  })
+  updateParentAvatarPreview()
   $('#portal-role')?.addEventListener('change', async (event) => {
     const nextRole = event.target.value
     if (!S.roles.includes(nextRole)) return
     const previousRole = S.role
+    resetParentAvatarDraft()
     S.role = nextRole
     S.page = defaultPageForRole(nextRole)
     S.thread = ''
@@ -2151,7 +2225,7 @@ function bind() {
   $('#credit-adjust-form')?.addEventListener('submit', handleCreditAdjustment)
   $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
   $$('[data-sign-out]').forEach((button) => button.addEventListener('click', handleSignOut))
-  $$('[data-page]').forEach((button) => button.onclick = () => { S.page = button.dataset.page; render() })
+  $$('[data-page]').forEach((button) => button.onclick = () => { resetParentAvatarDraft(); S.page = button.dataset.page; render() })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
   $$('[data-thread]').forEach((button) => button.onclick = () => { S.thread = button.dataset.thread; render() })
@@ -2891,6 +2965,83 @@ async function inviteTeacher(teacherId, button) {
   } catch (error) { toast(error.message || '邀请发送失败'); button.disabled = false }
 }
 
+async function handleParentAvatarChange(event) {
+  if (S.parentProfileSaving) return
+  const file = event.target.files?.[0]
+  if (!file) return
+  const sequence = ++S.parentAvatarSequence
+  S.parentAvatarBusy = true
+  const submit = $('#parent-profile-submit')
+  if (submit) submit.disabled = true
+  try {
+    const avatar = await prepareParentAvatar(file)
+    if (sequence !== S.parentAvatarSequence) { URL.revokeObjectURL(avatar.previewUrl); return }
+    if (S.parentAvatarDraft?.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(S.parentAvatarDraft.previewUrl)
+    S.parentAvatarDraft = avatar
+    updateParentAvatarPreview()
+  } catch (error) { if (sequence === S.parentAvatarSequence) toast(error.message || '头像读取失败') }
+  finally { if (sequence === S.parentAvatarSequence) { S.parentAvatarBusy = false; if (submit) submit.disabled = false } }
+}
+
+async function handleParentProfileSubmit(event) {
+  event.preventDefault()
+  if (S.role !== 'parent' || !S.user || S.parentAvatarBusy || S.parentProfileSaving) return
+  const submit = event.currentTarget.querySelector('[type="submit"]')
+  try {
+    const values = parentProfileValues($('#parent-profile-name').value, $('#parent-profile-phone').value)
+    const wasIncomplete = parentProfileNeedsCompletion(ownParentProfile())
+    S.parentProfileSaving = true
+    submit.disabled = true
+    let profile
+    if (isProductionConnected) {
+      const result = await saveMyParentProfile({ ...values, avatar: S.parentAvatarDraft?.blob, removeAvatar: S.parentAvatarDraft?.remove })
+      profile = result.profile
+      S.parentAvatarUrl = result.avatarUrl
+    } else {
+      profile = { ...(ownParentProfile() || { id: S.user.id, role: 'parent' }), full_name: values.fullName,
+        phone: values.phone, email: S.user.email, parent_profile_completed_at: new Date().toISOString() }
+      if (S.parentAvatarDraft?.remove) profile.avatar_data_url = ''
+      else if (S.parentAvatarDraft?.dataUrl) profile.avatar_data_url = S.parentAvatarDraft.dataUrl
+    }
+    const existing = ownParentProfile()
+    if (existing) Object.assign(existing, profile)
+    else S.profiles.push(profile)
+    resetParentAvatarDraft()
+    S.page = wasIncomplete ? 'home' : 'parent-profile'
+    render()
+    toast('家长资料已保存')
+  } catch (error) { toast(error.message || '资料保存失败'); submit.disabled = false }
+  finally { S.parentProfileSaving = false }
+}
+
+async function handleParentInvitationSubmit(event) {
+  event.preventDefault()
+  if (S.role !== 'parent' || !S.user) return
+  const submit = event.currentTarget.querySelector('[type="submit"]')
+  try {
+    if (parentProfileNeedsCompletion(ownParentProfile())) throw new Error('请先保存完整的本人资料')
+    const email = $('#parent-invitation-email').value.trim().toLowerCase()
+    if (!email || email === S.user.email?.toLowerCase()) throw new Error('请输入对方的邮箱，不能邀请自己')
+    submit.disabled = true
+    if (isProductionConnected) {
+      const supabase = await getSupabase()
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) throw new Error('请先重新登录')
+      const response = await fetch('/api/parent-invitations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ email })
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || '邀请发送失败')
+      await refreshRemoteData()
+    } else {
+      S.parentInvitations.push({ sender_email: S.user.email.toLowerCase(), recipient_email: email })
+    }
+    render()
+    toast(isProductionConnected ? '邀请已发送，请对方检查邮箱和垃圾邮件' : '演示：已记录邀请，未发送实际邮件')
+  } catch (error) { toast(error.message || '邀请发送失败'); submit.disabled = false }
+}
+
 async function handleMyTeacherProfileSubmit(event) {
   event.preventDefault()
   if (S.role !== 'teacher') return
@@ -3326,13 +3477,15 @@ async function handleAuthSubmit(event) {
     if (wasSignup && (!firstName || !lastName)) {
       throw new Error('请填写家长 First name 和 Last name')
     }
+    if (wasSignup) parentProfileValues(fullName, phone)
 
     if (!isProductionConnected) {
       const demoFullName = fullName || email?.split('@')[0] || 'Demo Parent'
       S.user = createDemoParentUser({ email, fullName: demoFullName, phone })
       const existingProfile = S.profiles.find((profile) => profile.id === S.user.id)
       const profile = { id: S.user.id, role: existingProfile?.role || 'parent', full_name: demoFullName, email, phone: phone || '' }
-      if (existingProfile) Object.assign(existingProfile, profile)
+      if (existingProfile && wasSignup) Object.assign(existingProfile, profile)
+      else if (existingProfile) Object.assign(profile, existingProfile)
       else S.profiles.push(profile)
       const boundTeacher = S.teachers.find((teacher) => teacher.active && teacher.profile_id === S.user.id && teacher.invitation_accepted_at)
       applyPortalIdentity(boundTeacher ? { ...profile, roles: ['teacher','parent'], defaultRole: 'teacher' } : profile)
@@ -3389,6 +3542,8 @@ async function handleGoogleAuth() {
 async function handleSignOut() {
   if (isProductionConnected) {
     await signOutParent()
+    resetParentAvatarDraft()
+    S.parentAvatarUrl = ''
     S.user = null
     S.role = 'parent'
     S.roles = ['parent']
@@ -3399,6 +3554,8 @@ async function handleSignOut() {
   }
   toast('演示账号已退出')
   S.user = null
+  resetParentAvatarDraft()
+  S.parentAvatarUrl = ''
   S.role = 'parent'
   S.roles = ['parent']
   S.page = 'home'

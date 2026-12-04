@@ -81,6 +81,30 @@ RPC. Full name, email, active status, account binding and invitation fields rema
 admin-managed; the self-service endpoint never accepts a teacher ID. A teacher
 who is also a parent keeps their existing parent profile unchanged.
 
+Apply `supabase/migrations/20261204030000_parent_profile.sql` for parent My profile,
+opened from the top-right avatar. Email registration requires a phone number;
+Google users and teacher-parent accounts confirm their parent name and phone on
+first entry. Parent contact edits do not change teacher records or children.
+The parent name is read from profiles, and later child/application saves preserve
+these edits instead of replacing them with stale sign-up metadata.
+
+Avatars use the private `parent-avatars` bucket with per-user upload/read/delete
+policies. Images are cropped to a square JPEG in the browser, then displayed with
+short-lived signed URLs. Saving a new avatar removes the prior avatar; removing
+an avatar restores initials. SVG files are rejected. Login emails are read-only
+in the parent portal; changes require an administrator. SMS/phone verification
+is not enabled by this change.
+
+Apply `supabase/migrations/20261204040000_parent_invitations.sql` after the profile
+migration. Parents with a confirmed email and complete profile can invite another
+parent by email from My profile. The server uses the existing SMTP configuration
+and the configured site URL (`/parent-join` must be allowed as an Auth redirect).
+New recipients verify their email through the link and supply their own name,
+phone and password; existing accounts retain their login. Only reciprocal email
+history is shown, with no access to each other's profiles, children or billing.
+Requests are limited to one per minute and five per 24 hours per sender, including
+failed sends. Invitations never add a teacher role or change an existing password.
+
 Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
 contact migration to enable manual invitations and additive teacher membership.
 Creating or editing a teacher never sends email. Admins use Send invitation or

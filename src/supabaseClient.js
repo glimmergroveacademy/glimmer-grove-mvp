@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { coursePricing, parseTuition, courseTuitionCents } from './coursePricing.js'
 import { transportPricing, transportCharge } from './transportPricing.js'
 import { parentViewData } from './portalRoles.js'
+import { parentProfileValues } from './parentProfile.js'
 
 let client
 const REGISTRATION_FEE_CENTS = 5000
@@ -24,7 +25,7 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
-    supabase.from('profiles').select('id, role, full_name, email, phone'),
+    supabase.from('profiles').select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at'),
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
@@ -588,11 +589,18 @@ export async function ensureCurrentUserProfile(user) {
 
   const { data: profile, error } = await supabase
     .from('profiles')
-    .select('id, role, full_name, phone')
+    .select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at')
     .eq('id', user.id)
     .maybeSingle()
   if (error) throw error
-  if (profile) return { ...profile, ...await getPortalAccess() }
+  if (profile) {
+    if (user.email_confirmed_at && user.email && profile.email !== user.email) {
+      const { error: syncError } = await supabase.from('profiles').update({ email: user.email }).eq('id', user.id)
+      if (syncError) throw syncError
+      profile.email = user.email
+    }
+    return { ...profile, ...await getPortalAccess() }
+  }
 
   await ensureParentProfile({
     user,
@@ -625,14 +633,15 @@ export async function signInParent(email, password) {
 }
 
 export async function signUpParent({ email, password, fullName, phone }) {
+  const values = parentProfileValues(fullName, phone)
   const supabase = await getSupabase()
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: {
       data: {
-        full_name: fullName,
-        phone,
+        full_name: values.fullName,
+        phone: values.phone,
         role: 'parent'
       }
     }
@@ -683,15 +692,48 @@ export async function ensureParentProfile({ user, fullName, phone }) {
   const fallbackName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Parent'
   const { data: existing, error: lookupError } = await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle()
   if (lookupError) throw lookupError
+  // Contact edits made in My profile must survive later child/application saves.
+  if (existing) return
   const payload = {
     full_name: fullName || fallbackName,
     email: user.email || '',
     phone: phone || user.user_metadata?.phone || ''
   }
-  const { error } = existing
-    ? await supabase.from('profiles').update(payload).eq('id', user.id)
-    : await supabase.from('profiles').insert({ id: user.id, role: 'parent', ...payload })
+  const { error } = await supabase.from('profiles').insert({ id: user.id, role: 'parent', ...payload })
   if (error) throw error
+}
+
+export async function parentAvatarUrl(path) {
+  if (!path) return ''
+  const supabase = await getSupabase()
+  const { data, error } = await supabase.storage.from('parent-avatars').createSignedUrl(path, 3600)
+  return error ? '' : data.signedUrl
+}
+
+export async function saveMyParentProfile({ fullName, phone, avatar, removeAvatar = false }) {
+  const values = parentProfileValues(fullName, phone)
+  const supabase = await getSupabase()
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  if (userError || !user) throw new Error('请先登录家长账号')
+  const { data: current, error: currentError } = await supabase.from('profiles').select('avatar_path').eq('id', user.id).maybeSingle()
+  if (currentError) throw currentError
+  let uploadedPath = ''
+  let nextPath = removeAvatar ? '' : null
+  if (avatar) {
+    uploadedPath = `${user.id}/${crypto.randomUUID()}.jpg`
+    const { error } = await supabase.storage.from('parent-avatars').upload(uploadedPath, avatar, { contentType: 'image/jpeg', upsert: false })
+    if (error) throw error
+    nextPath = uploadedPath
+  }
+  const { data: profile, error } = await supabase.rpc('update_my_parent_profile', {
+    p_full_name: values.fullName, p_phone: values.phone, p_avatar_path: nextPath
+  })
+  if (error) {
+    if (uploadedPath) await supabase.storage.from('parent-avatars').remove([uploadedPath])
+    throw error
+  }
+  if (current?.avatar_path && current.avatar_path !== profile.avatar_path) await supabase.storage.from('parent-avatars').remove([current.avatar_path])
+  return { profile, avatarUrl: await parentAvatarUrl(profile.avatar_path) }
 }
 
 export async function submitParentApplication({ user, student, course, note, busService, includeBookFee }) {
