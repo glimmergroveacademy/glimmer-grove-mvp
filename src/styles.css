@@ -116,3 +116,8 @@
 .sharing-record button { margin: 8px; }
 .profile-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 16px; }
 .profile-fields:disabled input, .profile-fields:disabled select, .profile-fields:disabled textarea { opacity: 1; color: var(--ink, #173f36); }
+.homework-attachments { display: flex; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.homework-attachments button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.homework-item > div { min-width: 0; }
+#homework-files { width: 100%; min-width: 0; max-width: 100%; }
+#homework-selected-files { overflow-wrap: anywhere; }

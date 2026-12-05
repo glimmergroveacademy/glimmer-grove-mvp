@@ -1,5 +1,5 @@
 export function parentProfileNeedsCompletion(profile) {
-  return !profile?.full_name?.trim() || !profile?.phone?.trim() || !profile?.parent_profile_completed_at
+  return !profile?.full_name?.trim() || !profile?.phone?.trim() || !profile?.email?.trim()
 }
 
 export function parentProfileValues(fullName, phone) {

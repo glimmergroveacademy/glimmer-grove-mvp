@@ -5,6 +5,7 @@
 {{ if eq .RedirectTo (printf "%s/parent-join" .SiteURL) }}
 <h1 style="font-size:24px">您收到了家长共享邀请</h1>
 <p style="line-height:1.8">一位家长邀请您访问所选孩子的资料、报名和账单。权限分为仅查看、查看并缴费、共同管理，具体权限会在确认页面显示。请点击下方按钮，查看并确认接受。</p>
+<p style="line-height:1.8">目前没有共享孩子也可以先接受邀请，以后由邀请者新增或编辑孩子时选择共享。</p>
 <p style="line-height:1.8">新账号需要填写您本人的姓名、电话并设置密码。已有账号继续使用原有登录方式。接受前不会开放孩子访问权限，双方只显示对方邮箱。</p>
 <p style="margin:28px 0"><a href="{{ .ConfirmationURL }}" style="background:#173f36;color:#fff;padding:14px 24px;border-radius:8px;text-decoration:none;display:inline-block">查看并接受家长邀请 / Accept parent invitation</a></p>
 <p style="font-size:13px;line-height:1.8;color:#66736f">A parent has invited you to access selected children, applications and invoices. Review your access level before accepting: view only, view and pay, or joint management. Existing accounts keep their login.</p>

@@ -9,6 +9,7 @@ import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from '
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
 import { parentProfileNeedsCompletion, parentProfileValues, prepareParentAvatar } from './src/parentProfile.js'
 import { parentPermissionLabels, parentPermissionLabel, parentCanEdit, parentCanPay, childPermission } from './src/parentPermissions.js'
+import { nextMondayISO, homeworkWeekISO, homeworkAccept, homeworkIsPublished, validateHomeworkFiles, validateHomeworkDetails } from './src/homework.js'
 import {
   ensureCurrentUserProfile,
   getAuthState,
@@ -22,6 +23,8 @@ import {
   saveMyTeacherProfile,
   saveMyParentProfile,
   parentAvatarUrl,
+  publishTeacherHomework,
+  downloadTeacherHomework,
   saveTerm,
   getSupabase,
   signInParent,
@@ -85,6 +88,8 @@ const S = {
   parentSharingAccounts: [],
   parentSharingError: '',
   studentPermissions: {},
+  homeworkPublishing: false,
+  homeworkError: '',
   parentInvitationError: '',
   uploads: [],
   teachers: [],
@@ -786,6 +791,13 @@ function page() {
   }[S.page] || home)()
 }
 
+function requireParentProfileForAction() {
+  if (S.role === 'parent' && S.user && parentProfileNeedsCompletion(ownParentProfile())) {
+    S.page = 'parent-profile'; render(); toast('请先保存完整的家长资料，再进行此操作'); return false
+  }
+  return true
+}
+
 function parentApplications() {
   return S.applications.filter((app) => S.students.some(student => student.id === app.studentId) || app.parentId === S.user?.id || app.parentEmail === activeParentEmail())
 }
@@ -1006,6 +1018,12 @@ async function refreshRemoteData() {
   S.invoices = data.invoices.map(mapRemoteInvoice)
   S.payments = (data.payments || []).map(mapRemotePayment)
   S.enrollments = (data.enrollments || []).map(mapRemoteEnrollment)
+  S.homework = (data.homework || []).map(item => ({
+    id:item.id,courseId:item.course_id,title:item.title || '本周作业',due:item.due_on || '',
+    weekKey:item.week_key,publishedAt:item.published_at,summary:item.homework || '',
+    files:(item.teacher_homework_files || []).filter(file => file.status === 'current').map(file => ({id:file.id,name:file.file_name,mimeType:file.mime_type,size:file.size_bytes}))
+  }))
+  S.homeworkError = data.homeworkError || ''
   S.transportRequests = (data.transportRequests || []).map(mapRemoteTransportRequest)
   S.transportDestinations = data.transportDestinations || []
   S.destinationError = data.destinationError || ''
@@ -1033,8 +1051,8 @@ function parentProfilePage() {
       <p class="muted">登录邮箱暂不支持自行修改，如需更换请联系管理员。</p>
       <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">保存资料</button></div>
     </form></section>
-    <section class="card parent-profile-card"><h2>邀请家长</h2><p class="muted">选择共享的孩子，再为这位家长统一设置权限；以后分享给他的孩子也使用同一权限。双方只显示对方邮箱。</p>
-    ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><label>统一权限<select class="field-input" id="parent-invitation-permission">${permissionOptions('view')}</select></label><p class="muted">仅查看：不能修改或缴费；查看并缴费：可付款；共同管理：可编辑资料和课程申请，仍需学校审核。</p><fieldset class="sharing-options"><legend>选择要共享的孩子（至少一位）</legend>${S.students.filter(student => student.parentId === S.user.id).map(student => `<label><input type="checkbox" name="invite-student" value="${escapeHtml(student.id)}">${escapeHtml(student.name)}</label>`).join('') || '<p class="muted">请先添加孩子档案。别人分享给您的孩子不能继续转邀。</p>'}</fieldset><button class="button secondary" type="submit" ${!S.students.some(student => student.parentId === S.user.id) ? 'disabled' : ''}>发送家长邀请</button></form>`}
+    <section class="card parent-profile-card"><h2>邀请家长</h2><p class="muted">填写邮箱并选择权限即可邀请，也可以暂不分享孩子。以后新增或编辑孩子时再勾选共享，沿用该家长的统一权限。</p>
+    ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><label>统一权限<select class="field-input" id="parent-invitation-permission">${permissionOptions('view')}</select></label><p class="muted">仅查看：不能修改或缴费；查看并缴费：可付款；共同管理：可编辑资料和课程申请，仍需学校审核。</p><fieldset class="sharing-options"><legend>共享孩子（选填，可稍后设置）</legend>${S.students.filter(student => student.parentId === S.user.id).map(student => `<label><input type="checkbox" name="invite-student" value="${escapeHtml(student.id)}">${escapeHtml(student.name)}</label>`).join('') || '<p class="muted">暂无自己建立的孩子，可先发送邀请，以后添加孩子时再勾选共享。</p>'}</fieldset><button class="button secondary" type="submit" >发送家长邀请</button></form>`}
     ${S.parentInvitationError ? `<p role="alert">${escapeHtml(S.parentInvitationError)}</p>` : ''}
     ${parentInvitationHistory(email)}
     ${S.parentSharingAccounts.length ? `<h3>共享家长</h3><ul>${S.parentSharingAccounts.map(account => {
@@ -1051,7 +1069,7 @@ function parentInvitationHistory(email) {
   return `<ul>${records.map(item => {
     const sent = item.direction ? item.direction === 'sent' : item.sender_email === ownEmail
     const students = (item.students || []).map(child => escapeHtml(child.name)).join('、')
-    return `<li class="sharing-record">${sent ? '已邀请' : '邀请来自'}：${escapeHtml(item.email || (sent ? item.recipient_email : item.sender_email))}<br><span class="muted">${item.accepted_at ? '已接受' : '待接受'} · ${parentPermissionLabel(item.permission)}${students ? ` · 邀请共享：${students}` : ''}</span>${!sent && !item.accepted_at && item.students?.length ? `<button class="button secondary compact-action" data-parent-invite-accept="${escapeHtml(item.id)}" ${parentProfileNeedsCompletion(ownParentProfile()) ? 'disabled' : ''}>接受共享邀请</button>` : ''}</li>`
+    return `<li class="sharing-record">${sent ? '已邀请' : '邀请来自'}：${escapeHtml(item.email || (sent ? item.recipient_email : item.sender_email))}<br><span class="muted">${item.accepted_at ? '已接受' : '待接受'} · ${parentPermissionLabel(item.permission)}${students ? ` · 邀请共享：${students}` : ' · 暂未共享孩子'}</span>${!sent && !item.accepted_at ? `<button class="button secondary compact-action" data-parent-invite-accept="${escapeHtml(item.id)}" ${parentProfileNeedsCompletion(ownParentProfile()) ? 'disabled' : ''}>接受共享邀请</button>` : ''}</li>`
   }).join('')}</ul>`
 }
 
@@ -1340,34 +1358,40 @@ function portalMessagesPage() {
     </div>`
 }
 
+function homeworkDownloadButtons(homework) {
+  if (homework.files?.length) return `<div class="homework-attachments">${homework.files.map(file => `<button class="button secondary compact-action" data-homework-download="${escapeHtml(file.id)}">下载 ${escapeHtml(file.name)}</button>`).join('')}</div>`
+  if (homework.summary?.trim()) return `<a class="button secondary" href="data:text/plain;charset=utf-8,${encodeURIComponent(homework.summary)}" download="${escapeHtml(homework.filename || 'homework.txt')}">下载作业</a>`
+  return '<span class="status pending">未发布</span>'
+}
+
 function galleryPage() {
   const stock = [['月饼制作', '#b77c52', '月'], ['中文故事时间', '#487565', '书'], ['秋日手工', '#c3935b', '秋'], ['户外探索', '#557c55', '行'], ['趣味数学', '#496b82', '数'], ['点心时间', '#a45d4c', '点']]
-  const homeworkRows = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId))).map((homework) => {
+  const familyCourseIds = new Set(S.enrollments.filter(item => item.status === 'active' && S.students.some(child => child.id === item.studentId)).map(item => item.courseId))
+  const homeworkRows = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId)) && (S.role !== 'parent' || familyCourseIds.has(homework.courseId))).map((homework) => {
     const course = courseById(homework.courseId)
     const teacherName = courseTeacherName(course || { teacher: homework.teacher })
-    const published = Boolean(homework.summary?.trim())
-    const body = `${homework.title}\n${course?.title || ''} · ${teacherName}\n本周 9/21-9/27\n\n${homework.summary || '老师尚未发布本周作业。'}\n\nVisible after sign-in only; homework is not sent by email.`
+    const published = homeworkIsPublished(homework)
     return `<article class="homework-item">
       <div class="course-symbol ${course?.color || 'sun'}">${course?.icon || '作'}</div>
       <div>
-        <strong>${homework.title}</strong>
-        <span>${course?.title || '课程'} · ${escapeHtml(teacherName)} · ${homework.due}</span>
-        <p>${published ? homework.summary : '老师尚未发布本周作业。发布后家长登录即可查看和下载。'}</p>
+        <strong>${escapeHtml(homework.title)}</strong>
+        <span>${escapeHtml(course?.title || '课程')} · ${escapeHtml(teacherName)} · ${escapeHtml(homework.due || '完成时间待定')}${homework.due ? ' 前完成' : ''}</span>
+        <p>${published ? homework.files?.length ? `${homework.files.length} 个作业文件` : escapeHtml(homework.summary) : '老师尚未发布作业。发布后家长登录即可查看和下载。'}</p>
       </div>
-      ${published ? `<a class="button secondary" href="data:text/plain;charset=utf-8,${encodeURIComponent(body)}" download="${homework.filename}">下载</a>` : '<span class="status pending">未发布</span>'}
+      ${homeworkDownloadButtons(homework)}
     </article>`
   }).join('')
   const parentHomework = S.role === 'parent'
     ? `<section class="homework-update card">
         <div>
           <span class="eyebrow">Weekly Homework</span>
-          <strong>本周作业下载</strong>
-          <p>本周 9/21–9/27 · 仅登录后可见，不通过邮件发送</p>
+          <strong>课程作业下载</strong>
+          <p>已报名课程的作业文件 · 仅登录后可见，不通过邮件发送</p>
           <small>Visible after sign-in only; homework is not sent by email</small>
         </div>
       </section>
       <section class="homework-list">
-        ${homeworkRows}
+        ${S.homeworkError ? `<p role="alert">${escapeHtml(S.homeworkError)}</p>` : homeworkRows || '<p class="muted">暂无已发布作业。</p>'}
       </section>`
     : ''
   return `${head('CLASS MOMENTS', S.role === 'teacher' ? '发布作业、照片和视频' : '日常学习与汇报', S.role === 'teacher' ? '老师发布后，家长端只显示当前班级的最新内容。' : 'Weekly Learning Update', S.role === 'teacher' ? '<label class="button primary" for="photos">▧ 上传课堂内容</label><input id="photos" hidden multiple accept="image/*" type="file">' : '')}
@@ -1523,7 +1547,7 @@ function teacherPage() {
   const ownCourses = teacherCourses()
   const ownEnrollments = teacherEnrollments()
   const teacherCourseOptions = ownCourses.map((course) => `<option value="${course.id}">${courseDisplayTitle(course)}</option>`).join('')
-  const latestHomework = S.homework.filter((homework) => ownCourses.some((course) => course.id === homework.courseId) && homework.summary?.trim()).slice().reverse()
+  const latestHomework = S.homework.filter((homework) => ownCourses.some((course) => course.id === homework.courseId) && homeworkIsPublished(homework)).slice().sort((a,b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
   if (isProductionConnected && !teacher) {
     return `${head('TEACHER WORKSPACE', '老师工作台', '请联系管理员把你的登录邮箱添加到老师管理。')}
       <section class="card"><div class="section-title"><div><h2>未绑定老师资料</h2><p>当前登录邮箱：${S.user?.email || 'unknown'}</p></div></div><p class="tiny">管理员需要在“老师管理”里新增老师，并填写同一个 email，然后在课程管理中把课程分配给这位老师。</p></section>`
@@ -1534,15 +1558,16 @@ function teacherPage() {
     <section class="two-col">
       <form class="card auth-form" id="homework-form">
         <div class="section-title"><div><h2>发布本周作业</h2><p>家长登录后可见，不通过邮件发送。</p></div></div>
-        <label>课程<select class="field-input" id="homework-course">${teacherCourseOptions}</select></label>
-        <label>标题<input id="homework-title" value="Week 1 作业" required></label>
-        <label>完成时间<input id="homework-due" value="9/27 前完成" required></label>
-        <label>作业内容<textarea id="homework-summary" class="demo-textarea" placeholder="请老师输入本周作业内容..." required></textarea></label>
-        <button class="button primary wide" type="submit">发布作业</button>
+        <label>课程<select class="field-input" id="homework-course" required>${teacherCourseOptions}</select></label>
+        <label>标题<input id="homework-title" value="本周作业" required maxlength="200"></label>
+        <label>完成时间<input class="field-input" id="homework-due" type="date" value="${nextMondayISO()}" required></label>
+        <label>作业内容<input class="field-input" id="homework-files" type="file" accept="${homeworkAccept}" multiple required></label>
+        <p class="muted">支持 PDF、Word、PPT、Excel、图片、TXT、MP3、MP4；最多 5 个文件，每个不超过 20 MB。</p><div id="homework-selected-files" class="muted" aria-live="polite"></div>
+        <button class="button primary wide" id="homework-submit" type="submit" ${!ownCourses.length || S.homeworkPublishing ? 'disabled' : ''}>${S.homeworkPublishing ? '正在上传...' : '发布作业'}</button>
       </form>
       <div class="card">
         <div class="section-title"><div><h2>已发布作业</h2><p>${latestHomework.length} 条已发布</p></div></div>
-        ${latestHomework.length ? latestHomework.map((homework) => `<div class="notice"><div class="mini-avatar">作</div><div><strong>${homework.title}</strong><small>${courseById(homework.courseId)?.title || '课程'} · ${homework.due}</small><p>${homework.summary}</p></div></div>`).join('') : '<p class="muted">还没有发布本周作业。</p>'}
+        ${S.homeworkError ? `<p role="alert">${escapeHtml(S.homeworkError)}</p>` : latestHomework.length ? latestHomework.map((homework) => `<div class="notice"><div class="mini-avatar">作</div><div><strong>${escapeHtml(homework.title)}</strong><small>${escapeHtml(courseById(homework.courseId)?.title || '课程')} · ${escapeHtml(homework.due || '完成时间待定')}${homework.due ? ' 前完成' : ''}</small>${homework.files?.length ? '' : `<p>${escapeHtml(homework.summary || '')}</p>`}${homeworkDownloadButtons(homework)}</div></div>`).join('') : '<p class="muted">还没有发布本周作业。</p>'}
       </div>
     </section>`
 }
@@ -2293,32 +2318,16 @@ function bind() {
       render()
     }
   })
-  $('#homework-form')?.addEventListener('submit', (event) => {
-    event.preventDefault()
-    const courseId = $('#homework-course').value
-    const course = courseById(courseId)
-    if (!course || courseIsDeleted(course)) return toast('课程已删除，无法发布作业')
-    const title = $('#homework-title').value.trim()
-    const due = $('#homework-due').value.trim()
-    const summary = $('#homework-summary').value.trim()
-    if (!courseId || !title || !due || !summary) {
-      toast('请填写完整作业内容')
-      return
-    }
-    const homework = {
-      courseId,
-      title: title.includes(course?.title || '') ? title : `${course?.title || ''} ${title}`.trim(),
-      teacher: course?.teacher || currentTeacher()?.full_name || '老师',
-      due,
-      summary,
-      filename: `${courseId}-weekly-homework.txt`
-    }
-    const index = S.homework.findIndex((item) => item.courseId === courseId)
-    if (index >= 0) S.homework[index] = homework
-    else S.homework.push(homework)
-    toast('作业已发布到家长端')
-    render()
+  $('#homework-form')?.addEventListener('submit', handleHomeworkSubmit)
+  $('#homework-form')?.addEventListener('input', () => { $('#homework-form').dataset.dirty = 'true' })
+  $('#homework-due')?.addEventListener('click', event => { try { event.currentTarget.showPicker?.() } catch {} })
+  $('#homework-files')?.addEventListener('change', () => {
+    $('#homework-form').dataset.dirty = 'true'
+    const files = Array.from($('#homework-files').files || [])
+    $('#homework-selected-files').textContent = files.map(file => file.name).join('、')
+    if (files.length) { try { validateHomeworkFiles(files) } catch (error) { toast(error.message) } }
   })
+  $$('[data-homework-download]').forEach(button => button.onclick = () => handleHomeworkDownload(button.dataset.homeworkDownload, button))
   $('#course-search')?.addEventListener('input', (event) => {
     catalogFilters().query = event.target.value
     filterCourses()
@@ -2355,6 +2364,7 @@ function bind() {
   })
   filterEnrollmentSummary()
   $$('[data-apply]').forEach((button) => button.onclick = () => {
+    if (!requireParentProfileForAction()) return
     if (S.students.length && !S.students.some(child => canEditChild(child.id))) return toast('当前权限不允许申请或调整课程')
     if (!S.students.length) {
       S.page = 'children'
@@ -2368,6 +2378,7 @@ function bind() {
     modalBind(course)
   })
   $('[data-child-new]')?.addEventListener('click', () => {
+    if (!requireParentProfileForAction()) return
     document.body.insertAdjacentHTML('beforeend', studentModal())
     modalBind()
   })
@@ -3059,7 +3070,6 @@ async function handleParentInvitationSubmit(event) {
     if (!email || email === S.user.email?.toLowerCase()) throw new Error('请输入对方的邮箱，不能邀请自己')
     const studentIds = $$('[name="invite-student"]:checked').map(input => input.value)
     const permission = $('#parent-invitation-permission')?.value || 'view'
-    if (!studentIds.length) throw new Error('请至少选择一个要共享的孩子')
     submit.disabled = true
     if (isProductionConnected) {
       const supabase = await getSupabase()
@@ -3073,12 +3083,66 @@ async function handleParentInvitationSubmit(event) {
       if (!response.ok) throw new Error(result.error || '邀请发送失败')
       await refreshRemoteData()
     } else {
-      S.parentInvitations.push({ id: crypto.randomUUID(), sender_email: S.user.email.toLowerCase(), recipient_email: email, students: S.students.filter(child => studentIds.includes(child.id)).map(child => ({id:child.id,name:child.name})) })
+      S.parentInvitations.push({ id: crypto.randomUUID(), permission, sender_email: S.user.email.toLowerCase(), recipient_email: email, students: S.students.filter(child => studentIds.includes(child.id)).map(child => ({id:child.id,name:child.name})) })
       if (!S.parentSharingAccounts.some(account => account.email === email)) S.parentSharingAccounts.push({email,accepted:false,student_ids:studentIds,permission})
     }
     render()
     toast(isProductionConnected ? '邀请已发送，请对方检查邮箱和垃圾邮件' : '演示：已记录邀请，未发送实际邮件')
   } catch (error) { toast(error.message || '邀请发送失败'); submit.disabled = false }
+}
+
+async function handleHomeworkSubmit(event) {
+  event.preventDefault()
+  if (S.homeworkPublishing) return
+  const button = $('#homework-submit')
+  try {
+    const courseId = $('#homework-course').value
+    const course = teacherCourses().find(item => item.id === courseId)
+    if (!course || courseIsDeleted(course)) throw new Error('请先选择自己负责的有效课程')
+    const values = validateHomeworkDetails($('#homework-title').value,$('#homework-due').value)
+    const selected = validateHomeworkFiles($('#homework-files').files)
+    S.homeworkPublishing = true
+    button.disabled = true; button.textContent = '正在上传...'
+    if (isProductionConnected) {
+      await publishTeacherHomework({courseId,...values,files:selected.map(item => item.file)})
+      await refreshRemoteData()
+    } else {
+      const files = await Promise.all(selected.map(async ({file,mimeType}) => ({
+        id:crypto.randomUUID(),name:file.name,mimeType,size:file.size,
+        dataUrl:await new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('文件读取失败')); reader.readAsDataURL(file) })
+      })))
+      const weekKey = homeworkWeekISO()
+      const homework = {id:crypto.randomUUID(),courseId,...values,weekKey,files,publishedAt:new Date().toISOString(),summary:''}
+      const index = S.homework.findIndex(item => item.courseId === courseId && item.weekKey === weekKey)
+      if (index >= 0) S.homework[index] = homework
+      else S.homework.unshift(homework)
+    }
+    S.homeworkPublishing = false
+    render(); toast('作业文件已发布，家长登录后可下载')
+  } catch (error) {
+    toast(error.message || '发布失败，请稍后重试')
+    if (button) { button.disabled = false; button.textContent = '发布作业' }
+  } finally { S.homeworkPublishing = false }
+}
+
+async function handleHomeworkDownload(id, button) {
+  let objectUrl = ''
+  try {
+    button.disabled = true
+    const file = S.homework.flatMap(item => item.files || []).find(item => item.id === id)
+    let url, name
+    if (isProductionConnected) {
+      const result = await downloadTeacherHomework(id)
+      objectUrl = URL.createObjectURL(result.blob); url = objectUrl; name = result.name
+    } else {
+      if (!file?.dataUrl) throw new Error('文件暂时无法下载')
+      url = file.dataUrl; name = file.name
+    }
+    const link = document.createElement('a'); link.href = url; link.download = name; link.hidden = true
+    document.body.append(link); link.click(); link.remove()
+    if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl),10000)
+  } catch (error) { if (objectUrl) URL.revokeObjectURL(objectUrl); toast(error.message || '下载失败') }
+  finally { button.disabled = false }
 }
 
 function removeSharedParentModal(email) {
@@ -3212,6 +3276,7 @@ async function handleTeacherSubmit(event) {
 
 async function handleTransportSubmit(event) {
   event.preventDefault()
+  if (!requireParentProfileForAction()) return
   const studentId = $('#transport-student')?.value
   const student = S.students.find((item) => item.id === studentId)
   try {
@@ -3583,6 +3648,7 @@ async function handleAuthSubmit(event) {
       const boundTeacher = S.teachers.find((teacher) => teacher.active && teacher.profile_id === S.user.id && teacher.invitation_accepted_at)
       applyPortalIdentity(boundTeacher ? { ...profile, roles: ['teacher','parent'], defaultRole: 'teacher' } : profile)
       S.authMode = 'login'
+      if (S.role === 'parent' && parentProfileNeedsCompletion(ownParentProfile())) S.page = 'parent-profile'
       render()
       toast(wasSignup ? '家长账号已创建' : '登录成功')
       return
@@ -3606,6 +3672,7 @@ async function handleAuthSubmit(event) {
     S.confirmationEmail = ''
     applyPortalIdentity(profile)
     await refreshRemoteData()
+    if (S.role === 'parent' && parentProfileNeedsCompletion(ownParentProfile())) S.page = 'parent-profile'
     S.loading = false
     render()
     toast(S.authMode === 'signup' ? '家长账号已创建' : '登录成功')
@@ -4132,7 +4199,7 @@ window.addEventListener('storage', (event) => {
 let remoteRefreshInFlight = false
 async function refreshRemoteDataInPlace() {
   if (!isProductionConnected || !S.user || remoteRefreshInFlight) return
-  if ($('#modal') || document.activeElement?.matches?.('input, textarea, select')) return
+  if ($('#modal') || S.homeworkPublishing || $('#homework-form')?.dataset.dirty === 'true' || document.activeElement?.matches?.('input, textarea, select')) return
   remoteRefreshInFlight = true
   try {
     await refreshRemoteData()
@@ -4166,6 +4233,7 @@ async function init() {
       applyPortalIdentity(profile)
       await refreshRemoteData()
       applyLocalRouteOverride({ includePage: true })
+      if (S.role === 'parent' && parentProfileNeedsCompletion(ownParentProfile())) S.page = 'parent-profile'
     }
   } catch (error) {
     toast(error.message || 'Supabase 连接失败')

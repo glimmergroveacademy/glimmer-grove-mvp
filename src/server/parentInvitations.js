@@ -1,4 +1,4 @@
-export async function sendParentInvitation({ caller, mailer, email, studentIds, permission = 'view', siteUrl }) {
+export async function sendParentInvitation({ caller, mailer, email, studentIds = [], permission = 'view', siteUrl }) {
   const redirect = new URL('/parent-join', siteUrl)
   if (!['http:', 'https:'].includes(redirect.protocol)) throw new Error('网站地址配置不正确')
   const { data: invitation, error } = await caller.rpc('reserve_parent_invitation', { p_email: email, p_student_ids: studentIds, p_permission: permission })

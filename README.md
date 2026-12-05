@@ -83,8 +83,10 @@ who is also a parent keeps their existing parent profile unchanged.
 
 Apply `supabase/migrations/20261204030000_parent_profile.sql` for parent My profile,
 opened from the top-right avatar. Email registration requires a phone number;
-Google users and teacher-parent accounts confirm their parent name and phone on
-first entry. Parent contact edits do not change teacher records or children.
+Google users and teacher-parent accounts fill any missing parent name and phone.
+Parent navigation requires name, phone and login email only; a missing historical
+profile-confirmation timestamp does not block access. Parent contact edits do not
+change teacher records or children.
 The parent name is read from profiles, and later child/application saves preserve
 these edits instead of replacing them with stale sign-up metadata.
 
@@ -141,6 +143,30 @@ and recipient acceptance; old links, permission edits and stale child forms
 cannot restore access. A parent's incoming access to children owned by the other
 account remains independent. Contact locks serialize removal with sharing and
 acceptance; revoked invitation records remain stored for audit purposes.
+
+Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
+homework publishing. The teacher chooses a completion date with the native date
+picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.
+PDF, Office documents, common images, TXT, MP3 and MP4 are supported. Publishing
+uploads privately to `teacher-homework`, then atomically records the title, due
+date and file metadata for that course/week. A same-week replacement archives
+prior attachments; earlier weeks and legacy text homework remain stored.
+Only active assigned teachers may publish; only course teachers, administrators
+and parents of active enrolled children may download. Shared-parent view access
+includes homework; removing that access also revokes attachment reads. Downloads
+use authenticated requests rather than public or long-lived signed URLs. Storage
+restrictions override old broad policies. Failed uploads clean up unreferenced
+files; published attachments cannot be removed via client storage operations.
+No homework emails are sent. Refreshing or returning to the browser preserves
+an unfinished homework form instead of discarding selected files.
+
+Apply `supabase/migrations/20261205030000_invite_parent_without_children.sql` to
+allow email/permission invitations before adding children. Child selection is
+optional in both the API and form. A recipient can register and accept with an
+empty child list; this establishes the connection without granting any child
+access. Later child saves explicitly select pending or accepted invited emails,
+and inherit the existing parent-wide tier. Removing and re-inviting remains
+protected: accepting a fresh empty invitation never restores old child grants.
 
 Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
 contact migration to enable manual invitations and additive teacher membership.

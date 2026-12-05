@@ -4,14 +4,16 @@ import { readFile } from 'node:fs/promises'
 import { PGlite } from '@electric-sql/pglite'
 import { parentProfileValues, parentProfileNeedsCompletion, validateParentAvatar } from '../src/parentProfile.js'
 
-test('Parent names and phones are mandatory; first entry requires explicit profile confirmation', () => {
+test('Parent navigation requires only name, phone and email, not a confirmation timestamp', () => {
   assert.deepEqual(parentProfileValues(' Parent Name ',' +1 512 555 0100 '),{fullName:'Parent Name',phone:'+1 512 555 0100'})
   for(const value of ['', ' ',null,undefined]) {
     assert.throws(()=>parentProfileValues(value,'555-0100'),/家长姓名/)
     assert.throws(()=>parentProfileValues('Parent',value),/家长电话/)
   }
   assert.equal(parentProfileNeedsCompletion({full_name:'Teacher',phone:'555-0100'}),true)
-  assert.equal(parentProfileNeedsCompletion({full_name:'Parent',phone:'555-0100',parent_profile_completed_at:'2026-12-04'}),false)
+  assert.equal(parentProfileNeedsCompletion({full_name:'Parent',phone:'555-0100',email:'parent@example.test',parent_profile_completed_at:'2026-12-04'}),false)
+  assert.equal(parentProfileNeedsCompletion({full_name:'Parent',phone:'555-0100',email:'parent@example.test',parent_profile_completed_at:null}),false)
+  assert.equal(parentProfileNeedsCompletion({full_name:'Parent',phone:'555-0100',email:''}),true)
   assert.equal(parentProfileNeedsCompletion({full_name:'Parent',phone:'',parent_profile_completed_at:'2026-12-04'}),true)
 })
 

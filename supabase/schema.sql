@@ -372,6 +372,8 @@ create table public.teacher_weekly_updates (
   teaching_class_id uuid references public.teaching_classes(id) on delete cascade,
   teacher_id uuid not null references public.teachers(id) on delete restrict,
   week_key text not null,
+  title text not null default '本周作业',
+  due_on date,
   homework text not null default '',
   homework_visible_until timestamptz,
   objectives text not null default '',

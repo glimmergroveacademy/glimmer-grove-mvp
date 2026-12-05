@@ -4,6 +4,7 @@ import { coursePricing, parseTuition, courseTuitionCents } from './coursePricing
 import { transportPricing, transportCharge } from './transportPricing.js'
 import { parentViewData } from './portalRoles.js'
 import { parentProfileValues } from './parentProfile.js'
+import { validateHomeworkFiles, validateHomeworkDetails } from './homework.js'
 
 let client
 const REGISTRATION_FEE_CENTS = 5000
@@ -39,15 +40,55 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('course_messages').select('*, courses(id, title, category, teacher_id), sender:profiles!course_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
 
-  const [creditResult, destinationResult] = await Promise.all([
+  const [creditResult, destinationResult, homeworkResult] = await Promise.all([
     supabase.from('family_credit_ledger').select('*').order('created_at', { ascending: false }),
-    supabase.from('transport_destinations').select('*').order('school_name')
+    supabase.from('transport_destinations').select('*').order('school_name'),
+    supabase.from('teacher_weekly_updates').select('id,course_id,teacher_id,title,due_on,homework,week_key,published_at,teacher_homework_files(id,file_name,mime_type,size_bytes,status)').eq('status','published').is('deleted_at',null).order('published_at',{ascending:false})
   ])
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
+  data.homework = homeworkResult.data || []
+  data.homeworkError = homeworkResult.error ? '作业暂时无法读取，请刷新后重试' : ''
   if (role !== 'parent') return data
   const [access, permissions] = await Promise.all([supabase.rpc('my_accessible_student_ids'), supabase.rpc('my_student_permissions')])
   if (access.error || permissions.error) throw new Error('暂时无法核对孩子共享权限，请刷新后重试')
-  return { ...parentViewData(data, userId, access.data || []), studentPermissions: permissions.data || {} }
+  const visible = parentViewData(data, userId, access.data || [])
+  const courseIds = new Set(visible.enrollments.filter(item => item.status === 'active').map(item => item.course_id))
+  return { ...visible, homework: data.homework.filter(item => courseIds.has(item.course_id)), studentPermissions: permissions.data || {} }
+}
+
+export async function publishTeacherHomework({ courseId, title, due, files }) {
+  const values = validateHomeworkDetails(title,due)
+  const selected = validateHomeworkFiles(files)
+  const supabase = await getSupabase()
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  if (userError || !user) throw new Error('请先登录老师账号')
+  const uploaded = []
+  try {
+    for (const {file,extension,mimeType} of selected) {
+      const path = `${user.id}/${courseId}/${crypto.randomUUID()}.${extension}`
+      const body = file.type === mimeType ? file : new Blob([file],{type:mimeType})
+      const { error } = await supabase.storage.from('teacher-homework').upload(path,body,{contentType:mimeType,upsert:false})
+      if (error) throw error
+      uploaded.push({ storage_path:path,file_name:file.name,mime_type:mimeType,size_bytes:file.size })
+    }
+    const { data, error } = await supabase.rpc('publish_teacher_homework', {p_course_id:courseId,p_title:values.title,p_due_on:values.due,p_files:uploaded})
+    if (error) throw error
+    return data
+  } catch (error) {
+    // Cleanup is limited to this user's unreferenced uploads. If publishing
+    // committed before a network error, storage policy preserves those files.
+    if (uploaded.length) { try { await supabase.storage.from('teacher-homework').remove(uploaded.map(file => file.storage_path)) } catch {} }
+    throw error
+  }
+}
+
+export async function downloadTeacherHomework(fileId) {
+  const supabase = await getSupabase()
+  const { data:file, error } = await supabase.from('teacher_homework_files').select('storage_path,file_name').eq('id',fileId).eq('status','current').single()
+  if (error || !file) throw new Error('此作业无访问权限或已更新，请刷新后重试')
+  const { data:blob,error:downloadError } = await supabase.storage.from('teacher-homework').download(file.storage_path)
+  if (downloadError) throw new Error('暂时无法下载作业，请重新登录或刷新后重试')
+  return {blob,name:file.file_name}
 }
 
 export async function sendPortalMessage({ parentId, body, senderRole }) {

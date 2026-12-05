@@ -32,7 +32,7 @@ export default function ParentJoinPage() {
         const { data: profile, error: profileError } = await client.current.from('profiles').select('full_name,phone,parent_profile_completed_at').eq('id', data.user.id).maybeSingle()
         if (profileError) throw profileError
         if (live) {
-          setInvitations(invitations.filter(item => item.direction === 'received' && item.students?.length))
+          setInvitations(invitations.filter(item => item.direction === 'received'))
           setEmail(data.user.email)
           setName(profile?.full_name || data.user.user_metadata?.full_name || '')
           setPhone(profile?.phone || '')
@@ -71,13 +71,13 @@ export default function ParentJoinPage() {
   return <div className="auth-shell"><div className="auth-card">
     <h1>{existing ? '确认家长资料' : '完成家长注册'}</h1>
     <p>{email}</p>
-    <p>请填写您本人的姓名和电话。接受后，可按邀请权限访问所选孩子的资料、报名和账单；双方只显示对方邮箱。</p>
+    <p>请填写您本人的姓名和电话，并确认邀请权限。没有共享孩子的邀请也可接受，以后由邀请者选择分享孩子；双方只显示对方邮箱。</p>
     {ready ? <form className="auth-form" onSubmit={complete}>
       <label>家长姓名（必填）<input required maxLength={200} autoComplete="name" value={name} onChange={event => setName(event.target.value)} /></label>
       <label>电话（必填）<input type="tel" required maxLength={60} autoComplete="tel" value={phone} onChange={event => setPhone(event.target.value)} /></label>
       <fieldset className="sharing-options"><legend>确认接受共享邀请</legend>{invitations.map(item => <label key={item.id}>
         {!item.accepted_at ? <input type="checkbox" checked={selectedInvitations.includes(item.id)} onChange={event => setSelectedInvitations(current => event.target.checked ? [...current,item.id] : current.filter(id => id !== item.id))} /> : null}
-        <span>{item.email} · {parentPermissionLabel(item.permission)} · {item.students.map(child => child.name).join('、')}{item.accepted_at ? '（已接受）' : ''}</span>
+        <span>{item.email} · {parentPermissionLabel(item.permission)} · {item.students?.length ? item.students.map(child => child.name).join('、') : '暂未共享孩子，可稍后设置'}{item.accepted_at ? '（已接受）' : ''}</span>
       </label>)}</fieldset>
       {existing ? <p>您已有账号，继续使用原有登录方式。</p> : <>
         <label>设置密码<input type="password" required minLength={8} autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
