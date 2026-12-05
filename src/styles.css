@@ -7,7 +7,7 @@
 .sidebar-foot{position:sticky;bottom:-22px;background:var(--green);padding-bottom:22px}
 .grade-choices,.seat-choices{border:1px solid var(--line);border-radius:8px;display:flex;flex-wrap:wrap;gap:12px;padding:12px}
 .auth-form .grade-choices label,.auth-form .seat-choices label{display:flex;align-items:center;gap:6px}
-.auth-form fieldset input{width:18px;height:18px;box-shadow:none}
+.auth-form fieldset input[type="checkbox"],.auth-form fieldset input[type="radio"]{width:18px;height:18px;box-shadow:none;padding:0}
 .course-child-filters{margin-bottom:16px}
 .catalog-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin:18px 0}.catalog-filters>.field-label{flex:1 1 180px;margin:0;min-width:0}.catalog-filters .field-input{display:block;width:100%;margin-top:8px;min-width:0}
 @media(max-width:650px){.catalog-filters>.field-label{flex-basis:100%}}
@@ -115,6 +115,7 @@
 .sharing-record { margin: 12px 0; overflow-wrap: anywhere; }
 .sharing-record button { margin: 8px; }
 .profile-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 16px; }
+.profile-fields label, .profile-fields .field-input, .profile-fields .form-grid { min-width: 0; }
 .profile-fields:disabled input, .profile-fields:disabled select, .profile-fields:disabled textarea { opacity: 1; color: var(--ink, #173f36); }
 .homework-attachments { display: flex; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .homework-attachments button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }

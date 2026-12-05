@@ -1040,7 +1040,7 @@ async function refreshRemoteData() {
 }
 
 function emergencyContactRows(editorId, contacts, readonly = false) {
-  return contacts.map((contact,index) => `<div class="contact-row" role="row">${[['name','姓名',200],['phone','电话',60],['relationship','关系',100]].map(([key,label,max]) => `<label role="cell"><span class="contact-field-label">${label}</span><input class="field-input" data-contact-field="${key}" id="${editorId}-${key}-${index}" aria-label="第 ${index+1} 位紧急联系人${label}" type="${key === 'phone' ? 'tel' : 'text'}" required maxlength="${max}" value="${escapeHtml(contact[key] || '')}" ${readonly ? 'disabled' : ''}></label>`).join('')}<div class="contact-row-action" role="cell">${!readonly && contacts.length>1 ? `<button class="button secondary compact-action" type="button" data-contact-remove="${index}" aria-label="移除第 ${index+1} 位紧急联系人">移除</button>` : ''}</div></div>`).join('')
+  return contacts.map((contact,index) => `<div class="contact-row" role="row" ${Number.isInteger(contact.familyContactIndex) ? `data-family-contact-index="${contact.familyContactIndex}"` : ''}>${[['name','姓名',200],['phone','电话',60],['relationship','关系',100]].map(([key,label,max]) => `<label role="cell"><span class="contact-field-label">${label}</span><input class="field-input" data-contact-field="${key}" id="${editorId}-${key}-${index}" aria-label="第 ${index+1} 位紧急联系人${label}" type="${key === 'phone' ? 'tel' : 'text'}" required maxlength="${max}" value="${escapeHtml(contact[key] || '')}" ${readonly ? 'disabled' : ''}></label>`).join('')}<div class="contact-row-action" role="cell">${!readonly && contacts.length>1 ? `<button class="button secondary compact-action" type="button" data-contact-remove="${index}" aria-label="移除第 ${index+1} 位紧急联系人">移除</button>` : ''}</div></div>`).join('')
 }
 
 function emergencyContactSummary(student) {
@@ -1053,7 +1053,7 @@ function emergencyContactEditor(id, values, readonly = false) {
 }
 
 function rawEmergencyContacts(editor) {
-  return Array.from(editor.querySelectorAll('.contact-row')).map(row => Object.fromEntries(['name','phone','relationship'].map(key => [key,row.querySelector(`[data-contact-field="${key}"]`).value])))
+  return Array.from(editor.querySelectorAll('.contact-row')).map(row => ({...Object.fromEntries(['name','phone','relationship'].map(key => [key,row.querySelector(`[data-contact-field="${key}"]`).value])),...(row.hasAttribute('data-family-contact-index') ? {familyContactIndex:Number(row.dataset.familyContactIndex)} : {})}))
 }
 
 function bindEmergencyContactEditors() {
@@ -1075,8 +1075,38 @@ function bindEmergencyContactEditors() {
       const form=editor.closest('form');if(form) form.dataset.dirty='true'
       editor.querySelector('.contact-rows').innerHTML = emergencyContactRows(editor.id,values)
       update()
+      editor.dispatchEvent(new Event('contacts-changed'))
       if (add) editor.querySelectorAll('[data-contact-field="name"]')[values.length-1]?.focus()
     })
+  })
+}
+
+function bindStudentFamilyContacts() {
+  const picker = $('#student-family-contacts')
+  const editor = $('#student-emergency')
+  if (!picker || !editor || picker.dataset.bound) return
+  picker.dataset.bound = 'true'
+  const family = newChildEmergencyContacts(ownParentProfile() || {})
+  const sync = () => {
+    const selected = new Set(rawEmergencyContacts(editor).map(contact => contact.familyContactIndex))
+    picker.querySelectorAll('[data-family-contact]').forEach(input => { input.checked = selected.has(Number(input.dataset.familyContact)) })
+  }
+  editor.addEventListener('contacts-changed',sync)
+  picker.addEventListener('change',event => {
+    const input = event.target.closest('[data-family-contact]')
+    if (!input) return
+    const index = Number(input.dataset.familyContact)
+    let values = rawEmergencyContacts(editor)
+    if (input.checked) {
+      values = values.filter(contact => contact.familyContactIndex !== undefined || ['name','phone','relationship'].some(key => contact[key].trim()))
+      if (values.length >= 3) { input.checked = false; toast('最多选择或填写三位紧急联系人'); return }
+      values.push({...family[index],familyContactIndex:index})
+    } else values = values.filter(contact => contact.familyContactIndex !== index)
+    if (!values.length) values.push(emptyEmergencyContact())
+    editor.querySelector('.contact-rows').innerHTML = emergencyContactRows(editor.id,values)
+    editor.querySelector('[data-contact-add]').hidden = values.length >= 3 || !emergencyContactsComplete(values)
+    editor.closest('form').dataset.dirty = 'true'
+    sync()
   })
 }
 
@@ -2015,7 +2045,14 @@ function applicationModal(course) {
 
 function studentModal(student = {}) {
   const editable = !student.id || canEditChild(student.id)
-  const contacts = student.id ? studentEmergencyContacts(student) : newChildEmergencyContacts(ownParentProfile() || {})
+  const familyContacts = newChildEmergencyContacts(ownParentProfile() || {})
+  const matched = new Set()
+  const contacts = (student.id ? studentEmergencyContacts(student) : familyContacts).map(contact => {
+    const index = familyContacts.findIndex((source,i) => !matched.has(i) && ['name','phone','relationship'].every(key => source[key] === contact[key]))
+    if (index < 0) return contact
+    matched.add(index)
+    return {...contact,familyContactIndex:index}
+  })
   const { firstName, lastName } = splitStudentName(student.name || '')
   const gradeOptions = gradeLabels
     .map((grade) => `<option value="${grade}" ${normalizeGradeLabel(student.grade) === grade ? 'selected' : ''}>${grade}</option>`)
@@ -2037,7 +2074,7 @@ function studentModal(student = {}) {
       <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}<option value="__other__" ${isOtherSchool ? 'selected' : ''}>Others / 其他学校</option></select></label>
       <label id="other-school-field" ${isOtherSchool ? '' : 'hidden'}>学校名称<input class="field-input" id="profile-student-other-school" value="${isOtherSchool ? escapeHtml(selectedSchool) : ''}" ${isOtherSchool ? 'required' : ''}></label>
       <label>生日<input class="field-input" id="profile-student-birthdate" type="date" value="${student.birthdate || ''}"></label>
-      <div><h3>紧急联系人</h3><p class="muted">${student.id ? '该孩子的联系人单独保存，修改不会影响家庭默认或其他孩子。' : contacts.length ? '已带入家庭默认联系人，可为这个孩子单独修改。' : '请填写这个孩子的联系人；也可先到“我的资料”保存家庭默认。'}</p>${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
+      <div><h3>紧急联系人</h3><p class="muted">${editable ? '可勾选“我的资料”中已保存的联系人，也可在下方填写或修改。' : ''}该孩子的联系人单独保存，不会修改家庭默认或其他孩子。</p>${editable && familyContacts.length ? `<fieldset class="sharing-options" id="student-family-contacts"><legend>从我的紧急联系人中选择</legend>${familyContacts.map((contact,index) => `<label><input type="checkbox" data-family-contact="${index}" ${matched.has(index) ? 'checked' : ''}>${escapeHtml(contact.name)} · ${escapeHtml(contact.relationship)}</label>`).join('')}</fieldset>` : editable ? '<p class="muted">“我的资料”中暂无已保存的紧急联系人，可先在下方填写。</p>' : ''}${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
       <div class="form-grid"><label>儿医姓名 / 诊所<input class="field-input" id="profile-pediatrician" value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话<input class="field-input" id="profile-pediatrician-phone" type="tel" value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
       <label>过敏信息<textarea class="demo-textarea" id="profile-student-allergies" placeholder="没有请填写 None">${escapeHtml(student.allergies || '')}</textarea></label>
       <label>其他注意事项<textarea class="demo-textarea" id="profile-student-notes">${escapeHtml(student.notes || '')}</textarea></label>
@@ -3876,6 +3913,7 @@ function paymentPanel(total, invoiceId) {
 
 function modalBind(course) {
   bindEmergencyContactEditors()
+  bindStudentFamilyContacts()
   $('#parent-remove-confirm')?.addEventListener('click', handleRemoveSharedParent)
   const modal = $('#modal')
   $('#transport-destination-form')?.addEventListener('submit', handleTransportDestinationSubmit)
