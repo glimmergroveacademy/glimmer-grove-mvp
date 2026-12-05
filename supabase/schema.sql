@@ -66,6 +66,7 @@ create table public.students (
   parent_id uuid not null references public.profiles(id) on delete cascade,
   full_name text not null,
   grade text not null,
+  grade_school_year integer not null default extract(year from (timezone('America/Chicago',now()) - interval '7 months'))::integer,
   birthdate date,
   notes text not null default '',
   bus_service boolean not null default false,

@@ -187,6 +187,7 @@ export async function saveStudentProfile({ student, sharedEmails = null }) {
     id: student.id || '',
     full_name: student.fullName,
     grade: student.grade,
+    expected_grade_school_year: student.gradeSchoolYear ?? null,
     birthdate: student.birthdate || null,
     elementary_school: student.school || '',
     allergies: student.allergies || '',

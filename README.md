@@ -154,6 +154,19 @@ data; shared parents can see/edit only the child copies allowed by their tier.
 Only name, phone and login email gate parent navigation. Emergency-contact saving
 is independent of basic-profile saving and never adds a navigation prerequisite.
 
+Apply `20261205050000_student_grade_advancement.sql` and then
+`20261205050100_student_grade_cron.sql` from `supabase/migrations/` for annual
+student grade advancement on August 1 in America/Chicago. Existing students are
+anchored to the school year at installation; new students start with their entered
+current grade. PreK advances to Kindergarten, then Grades 1–5, then 已毕业.
+The database cron runs daily at 05:00 UTC (midnight locally on August 1), catches
+up missed school years, and never advances a student twice in one school year.
+Historical applications, enrollments and invoices are not rewritten. Unknown
+grades remain unchanged. Manual grade changes reset the current-year anchor;
+stale child forms must refresh before saving after an automatic advancement.
+Child school options use the current term's transport destination names, with
+Other retained. Birthdays are no longer collected; existing values stay stored.
+
 Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
 homework publishing. The teacher chooses a completion date with the native date
 picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.

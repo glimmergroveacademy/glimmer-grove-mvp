@@ -1005,6 +1005,7 @@ async function refreshRemoteData() {
     parentId: student.parent_id,
     name: student.full_name,
     grade: normalizeGradeLabel(student.grade),
+    gradeSchoolYear: student.grade_school_year,
     school: student.elementary_school,
     birthdate: safeBirthdate(student.birthdate),
     allergies: student.allergies || '',
@@ -2054,13 +2055,16 @@ function studentModal(student = {}) {
     return {...contact,familyContactIndex:index}
   })
   const { firstName, lastName } = splitStudentName(student.name || '')
-  const gradeOptions = gradeLabels
+  const gradeOptions = [...gradeLabels, '已毕业']
     .map((grade) => `<option value="${grade}" ${normalizeGradeLabel(student.grade) === grade ? 'selected' : ''}>${grade}</option>`)
     .join('')
-  const selectedSchool = normalizeSchoolName(student.school || '')
-  const isOtherSchool = Boolean(selectedSchool && !transportSchools.some(([school]) => school === selectedSchool))
-  const schoolOptions = transportSchools
-    .map(([school]) => `<option value="${school}" ${selectedSchool === school ? 'selected' : ''}>${school}</option>`)
+  const schools = [...new Set(availableTransportDestinations().map(destination => destination.school_name.trim()).filter(Boolean))]
+  const savedSchool = (student.school || '').trim()
+  const selectedSchool = schools.find(school => school === savedSchool)
+    || schools.find(school => normalizeSchoolName(school) === normalizeSchoolName(savedSchool)) || savedSchool
+  const isOtherSchool = Boolean(selectedSchool && !schools.includes(selectedSchool))
+  const schoolOptions = schools
+    .map(school => `<option value="${escapeHtml(school)}" ${selectedSchool === school ? 'selected' : ''}>${escapeHtml(school)}</option>`)
     .join('')
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">CHILD PROFILE</span><h2>${student.id ? editable ? '编辑孩子档案' : '查看孩子档案' : '添加孩子'}</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="student-form">
@@ -2071,9 +2075,9 @@ function studentModal(student = {}) {
         <label>Last name<input class="field-input" id="profile-student-last-name" required value="${escapeHtml(lastName)}" placeholder="Last name"></label>
       </div>
       <label>年级<select class="field-input" id="profile-student-grade" required><option value="">请选择年级</option>${gradeOptions}</select></label>
+      <p class="muted tiny">请填写当前年级。每年 8 月 1 日自动升一级，Grade 5 后标记为“已毕业”。</p>
       <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}<option value="__other__" ${isOtherSchool ? 'selected' : ''}>Others / 其他学校</option></select></label>
       <label id="other-school-field" ${isOtherSchool ? '' : 'hidden'}>学校名称<input class="field-input" id="profile-student-other-school" value="${isOtherSchool ? escapeHtml(selectedSchool) : ''}" ${isOtherSchool ? 'required' : ''}></label>
-      <label>生日<input class="field-input" id="profile-student-birthdate" type="date" value="${student.birthdate || ''}"></label>
       <div><h3>紧急联系人</h3><p class="muted">${editable ? '可勾选“我的资料”中已保存的联系人，也可在下方填写或修改。' : ''}该孩子的联系人单独保存，不会修改家庭默认或其他孩子。</p>${editable && familyContacts.length ? `<fieldset class="sharing-options" id="student-family-contacts"><legend>从我的紧急联系人中选择</legend>${familyContacts.map((contact,index) => `<label><input type="checkbox" data-family-contact="${index}" ${matched.has(index) ? 'checked' : ''}>${escapeHtml(contact.name)} · ${escapeHtml(contact.relationship)}</label>`).join('')}</fieldset>` : editable ? '<p class="muted">“我的资料”中暂无已保存的紧急联系人，可先在下方填写。</p>' : ''}${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
       <div class="form-grid"><label>儿医姓名 / 诊所<input class="field-input" id="profile-pediatrician" value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话<input class="field-input" id="profile-pediatrician-phone" type="tel" value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
       <label>过敏信息<textarea class="demo-textarea" id="profile-student-allergies" placeholder="没有请填写 None">${escapeHtml(student.allergies || '')}</textarea></label>
@@ -3610,8 +3614,9 @@ async function handleStudentSubmit(event) {
     id: $('#profile-student-id')?.value || '',
     fullName: [firstName, lastName].filter(Boolean).join(' '),
     grade: normalizeGradeLabel($('#profile-student-grade')?.value.trim()),
-    school: normalizeSchoolName($('#profile-student-school')?.value.trim()),
-    birthdate: normalizeBirthdate($('#profile-student-birthdate')?.value || ''),
+    gradeSchoolYear: S.students.find(item => item.id === $('#profile-student-id')?.value)?.gradeSchoolYear,
+    school: $('#profile-student-school')?.value.trim(),
+    birthdate: S.students.find(item => item.id === $('#profile-student-id')?.value)?.birthdate || '',
     allergies: $('#profile-student-allergies')?.value.trim(),
     pediatrician: $('#profile-pediatrician')?.value.trim(),
     pediatricianPhone: $('#profile-pediatrician-phone')?.value.trim(),
