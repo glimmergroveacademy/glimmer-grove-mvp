@@ -1,3 +1,13 @@
+import { schoolLogoFor } from './schoolLogos.js'
+
+const schoolKey=name=>schoolLogoFor(name)?.id || String(name || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')
+export function resolveTransportDestination(destinations,termId,schoolName,destinationId='') {
+  const current=destinations.filter(item=>item.term_id===termId)
+  if(destinationId) return current.find(item=>item.id===destinationId) || null
+  const key=schoolKey(schoolName)
+  return key ? current.find(item=>schoolKey(item.school_name)===key) || null : null
+}
+
 export function transportPricing(request = {}) {
   const semester = request.semesterFee ?? (request.semester_fee_cents == null ? null : request.semester_fee_cents / 100)
   const monthly = request.monthlyFee ?? (request.monthly_fee_cents == null ? null : request.monthly_fee_cents / 100)

@@ -3,7 +3,7 @@ import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/course
 import { coursePricing, parseTuition } from './src/coursePricing.js'
 import { copyableTermIds } from './src/courseCopy.js'
 import { createCourseComparator, compareCourseGrades } from './src/courseSorting.js'
-import { transportPricing, transportCharge } from './src/transportPricing.js'
+import { transportPricing, transportCharge, resolveTransportDestination } from './src/transportPricing.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
@@ -153,18 +153,6 @@ const applicationLabels = {
   enrolled: ['报名完成', 'paid'],
   withdrawn: ['已撤回', 'pending']
 }
-
-const transportSchools = [
-  ['Elsa England', '$360 Full Semester / $85 per Month · 4.5 Months'],
-  ['Great Oak', '$360 Full Semester / $85 per Month · 4.5 Months'],
-  ['Sommer', '$360 Full Semester / $85 per Month · 4.5 Months'],
-  ['Brushy Creek', '$360 Full Semester / $85 per Month · 4.5 Months'],
-  ['Challenger', '$550 Full Semester / $128 per Month · 4.5 Months'],
-  ['Rutledge', '$550 Full Semester / $128 per Month · 4.5 Months'],
-  ['Reagan', '$550 Full Semester / $128 per Month · 4.5 Months'],
-  ['Cactus Ranch Elementary', '$470 Full Semester / $110 per Month · 4.5 Months'],
-  ['Basis (Cedar Park Campus)', '$650 Full Semester / $150 per Month · 4.5 Months']
-]
 
 const normalizeSchoolName = (school = '') => {
   if (schoolLogoFor(school)) return schoolLogoFor(school).name
@@ -1945,7 +1933,7 @@ function transportPage() {
   const firstStudent = selectedTransportStudent
   const firstSchool = firstStudent?.school || ''
   const destinations = availableTransportDestinations()
-  const selectedDestination = destinations.find((item) => normalizeSchoolName(item.school_name) === normalizeSchoolName(firstSchool))
+  const selectedDestination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,firstSchool)
   const firstPrice = firstSchool ? transportPriceForSchool(firstSchool) : '请先补全孩子学校'
   const duplicateTransport = firstStudent ? hasActiveTransportRequest(firstStudent.id) : false
   const rows = requests.map((request) => {
@@ -1960,7 +1948,7 @@ function transportPage() {
         <p class="muted tiny">报名新学期接送前，也需核对并保存孩子的本学期资料。</p>
         <label>接送目的地<select class="field-input" id="transport-destination"><option value="">使用孩子资料中的学校</option>${destinations.map((item) => `<option value="${escapeHtml(item.id)}" ${selectedDestination?.id === item.id ? 'selected' : ''}>${escapeHtml(item.school_name)}</option>`).join('')}</select></label>
         <div class="selected-program"><div class="transport-school-logo" id="transport-school-logo">${transportSchoolLogo(firstSchool)}</div><div><strong id="transport-school-summary">${escapeHtml(firstSchool || '学校待填')}</strong><span>默认使用孩子资料中的学校，也可选择上方接送目的地。</span></div></div>
-        <div class="demo-payment"><b>$</b><div><strong>接送价格</strong><span id="transport-price">${firstPrice}</span></div></div>
+        <div class="demo-payment"><b>$</b><div><strong>接送价格 · ${escapeHtml(termDisplayName())}</strong><span id="transport-price">${firstPrice}</span></div></div>
         ${duplicateTransport ? '<div class="demo-payment"><b>!</b><div><strong>已有接送申请</strong><span>这个孩子已有待处理、已批准或进行中的接送申请，请勿重复提交。</span></div></div>' : ''}
         <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
         <fieldset class="seat-choices"><legend>安全座椅类型（三选一，必填）</legend>${[['carseat', 'carseat'], ['booster', 'booster'], ['no_need', 'no need']].map(([value, label]) => `<label><input type="radio" name="seat-requirement" value="${value}" required> ${label}</label>`).join('')}</fieldset>
@@ -3480,13 +3468,15 @@ async function handleTransportSubmit(event) {
     if (!student) throw new Error('请先选择孩子')
     if (!canEditChild(student.id)) throw new Error('当前权限不允许提交接送申请')
     if (studentNeedsTermReview(student)) return openStudentTermReview(student)
-    const destination = S.transportDestinations.find((item) => item.id === $('#transport-destination')?.value)
-    if (!student.school && !destination) throw new Error('请选择目的地或在孩子资料里填写学校')
+    const destination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,student.school,$('#transport-destination')?.value)
+    if (!destination) throw new Error('当前学期未设置该学校的接送价格，请选择已配置的目的地或联系学校')
     if (hasActiveTransportRequest(studentId)) throw new Error('这个孩子已有接送申请，不能重复提交')
     const payload = {
       studentId,
       schoolName: destination?.school_name || student.school,
       destinationId: destination?.id || null,
+      semesterFeeCents:destination.semester_fee_cents,
+      monthlyFeeCents:destination.monthly_fee_cents,
       serviceType: '放学接送',
       seatRequirement: $('[name="seat-requirement"]:checked')?.value,
       scheduleNote: $('#transport-note')?.value.trim()
@@ -3520,6 +3510,16 @@ async function handleTransportSubmit(event) {
     render()
     toast('接送申请已提交')
   } catch (error) {
+    if(error.message?.includes('接送价格已更新')) {
+      const draft={destination:$('#transport-destination')?.value,note:$('#transport-note')?.value,seat:$('[name="seat-requirement"]:checked')?.value}
+      try {
+        await refreshRemoteData();render()
+        if($('#transport-destination')) $('#transport-destination').value=draft.destination || ''
+        if($('#transport-note')) $('#transport-note').value=draft.note || ''
+        $$('[name="seat-requirement"]').forEach(input=>{input.checked=input.value===draft.seat})
+        updateTransportPrice()
+      } catch {}
+    }
     toast(error.message || '接送申请提交失败')
   }
 }
@@ -3869,9 +3869,9 @@ async function handleTransportDestinationSubmit(event) {
 }
 
 function transportPriceForSchool(schoolName) {
-  const destination = availableTransportDestinations().find((item) => normalizeSchoolName(item.school_name) === normalizeSchoolName(schoolName))
+  const destination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,schoolName)
   if (destination) return destinationPriceLabel(destination)
-  return transportSchools.find(([school]) => school === schoolName)?.[1] || '请联系学校确认价格'
+  return S.destinationError ? '接送价格暂时无法读取，请刷新重试' : '当前学期未设置该学校的接送价格，请联系学校'
 }
 
 function transportSchoolLogo(school) {
@@ -3894,7 +3894,7 @@ function updateTransportPrice() {
   const schoolBox = $('#transport-school-summary')
   const studentId = $('#transport-student')?.value
   const student = S.students.find((item) => item.id === studentId)
-  const destination = S.transportDestinations.find((item) => item.id === $('#transport-destination')?.value)
+  const destination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,student?.school,$('#transport-destination')?.value)
   const school = destination?.school_name || student?.school || ''
   if (schoolBox) schoolBox.textContent = school || '学校待填'
   const logo=$('#transport-school-logo')

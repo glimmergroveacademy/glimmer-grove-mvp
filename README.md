@@ -213,6 +213,16 @@ badge as the current full destination name. BASIS and Challenger display only th
 left emblem from their official campus-site artwork. The homework page now shows only
 stored homework and its download links, with an empty state when none is published.
 
+Apply `supabase/migrations/20261205090000_current_transport_quotes.sql` for current
+transport quotes. New requests must identify a configured active-term destination
+and submit the displayed semester/monthly cents. The database locks that destination,
+rejects missing/stale quotes and snapshots its authoritative name and fees. The
+parent form resolves legacy school names to the active-term destination even when
+using the child's default school, and never falls back to hardcoded prices.
+Unconfigured schools show a contact-school notice; previous request and invoice
+prices are unchanged. A rejected stale quote refreshes prices while retaining the
+parent's destination, pickup note and seat choice for reconfirmation.
+
 Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
 homework publishing. The teacher chooses a completion date with the native date
 picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.

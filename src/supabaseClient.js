@@ -159,7 +159,8 @@ export async function saveTransportDestination(destination) {
   return data
 }
 
-export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '', seatRequirement, destinationId }) {
+export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '', seatRequirement, destinationId,semesterFeeCents,monthlyFeeCents }) {
+  if(!destinationId || !Number.isInteger(semesterFeeCents) || semesterFeeCents<0) throw new Error('请重新选择当前学期的接送学校并确认价格')
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
@@ -173,6 +174,8 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
       school_name: schoolName,
       service_type: serviceType,
       destination_id: destinationId || null,
+      semester_fee_cents:semesterFeeCents,
+      monthly_fee_cents:monthlyFeeCents ?? null,
       seat_requirement: seatRequirement,
       schedule_note: scheduleNote
     })
