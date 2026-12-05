@@ -84,6 +84,16 @@ create table public.students (
   updated_at timestamptz not null default now()
 );
 
+create table public.student_term_reviews (
+  student_id uuid not null references public.students(id) on delete cascade,
+  term_id uuid not null references public.terms(id) on delete cascade,
+  reviewed_by uuid not null references public.profiles(id),
+  reviewed_at timestamptz not null default now(),
+  profile_snapshot jsonb not null,
+  primary key(student_id,term_id)
+);
+alter table public.student_term_reviews enable row level security;
+
 create unique index terms_only_one_active_idx
 on public.terms ((status))
 where status = 'active';

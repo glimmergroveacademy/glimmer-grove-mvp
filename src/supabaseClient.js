@@ -50,11 +50,12 @@ export async function loadPortalData({ role, userId } = {}) {
   data.homework = homeworkResult.data || []
   data.homeworkError = homeworkResult.error ? '作业暂时无法读取，请刷新后重试' : ''
   if (role !== 'parent') return data
-  const [access, permissions] = await Promise.all([supabase.rpc('my_accessible_student_ids'), supabase.rpc('my_student_permissions')])
-  if (access.error || permissions.error) throw new Error('暂时无法核对孩子共享权限，请刷新后重试')
+  const reviewTerm = data.terms.find(term => term.status === 'active')
+  const [access, permissions, reviews] = await Promise.all([supabase.rpc('my_accessible_student_ids'), supabase.rpc('my_student_permissions'), reviewTerm ? supabase.rpc('my_student_term_review_status',{p_term_id:reviewTerm.id}) : Promise.resolve({data:{}})])
+  if (access.error || permissions.error || reviews.error) throw new Error('暂时无法核对孩子共享权限或学期资料确认状态，请刷新后重试')
   const visible = parentViewData(data, userId, access.data || [])
   const courseIds = new Set(visible.enrollments.filter(item => item.status === 'active').map(item => item.course_id))
-  return { ...visible, homework: data.homework.filter(item => courseIds.has(item.course_id)), studentPermissions: permissions.data || {} }
+  return { ...visible, homework: data.homework.filter(item => courseIds.has(item.course_id)), studentPermissions: permissions.data || {}, studentReviews:reviews.data || {} }
 }
 
 export async function publishTeacherHomework({ courseId, title, due, files }) {
@@ -201,6 +202,8 @@ export async function saveStudentProfile({ student, sharedEmails = null }) {
     full_name: student.fullName,
     grade: student.grade,
     expected_grade_school_year: student.gradeSchoolYear ?? null,
+    review_term_id: student.reviewTermId || null,
+    confirm_term_review: student.confirmReview === true,
     birthdate: student.birthdate || null,
     elementary_school: student.school || '',
     allergies: student.allergies || '',
@@ -817,6 +820,7 @@ export async function submitParentApplication({ user, student, course, note, bus
     .maybeSingle()
   if (termError) throw termError
   if (!term) throw new Error('No active term found. Run supabase/seed.sql in Supabase SQL Editor first.')
+  if (course.termId && course.termId !== term.id) throw new Error('学期已切换，请刷新页面后重新选择课程')
 
   if (!student.id) throw new Error('请先添加孩子档案，再提交申请')
   const { data: allowed, error: accessError } = await supabase.rpc('can_edit_student', { p_student: student.id })

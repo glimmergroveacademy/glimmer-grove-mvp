@@ -179,6 +179,19 @@ Historical billing remains readable. Shared guardians cannot delete the owner's 
 incomplete health records remain readable and do not block scheduled grade jobs;
 their next profile save requires complete health information.
 
+Apply `supabase/migrations/20261205070000_student_term_review.sql` to require a
+child profile review before registering for each new term. A parent with manage
+permission checks the confirmation box and saves the child profile. Profile save
+and review are atomic, including new children. Reviews are per child and term,
+shared by that child's managing guardians, and compare a snapshot of name, grade,
+school, emergency contacts and health information. Changing relevant profile
+details invalidates an old snapshot until confirmed again. Active-term changes
+require a new review; stale-term saves roll back completely. Database triggers
+enforce reviews for new course/Camp applications, added course choices, new or
+reactivated enrollments and transport applications, while preserving historical
+enrollments and allowing settlement of existing applications. No review is
+automatically granted to existing children at deployment.
+
 Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
 homework publishing. The teacher chooses a completion date with the native date
 picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.
