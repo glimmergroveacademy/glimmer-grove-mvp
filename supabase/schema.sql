@@ -39,6 +39,7 @@ create table public.profiles (
   phone text,
   avatar_path text not null default '',
   parent_profile_completed_at timestamptz,
+  emergency_contacts jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -73,6 +74,7 @@ create table public.students (
   emergency_contact_name text not null default '',
   emergency_contact_relationship text not null default '',
   emergency_contact_phone text not null default '',
+  emergency_contacts jsonb not null default '[]'::jsonb,
   pediatrician_name text not null default '',
   pediatrician_phone text not null default '',
   created_at timestamptz not null default now(),

@@ -1,5 +1,9 @@
 export function parentProfileNeedsCompletion(profile) {
-  return !profile?.full_name?.trim() || !profile?.phone?.trim() || !profile?.email?.trim()
+  return parentProfileMissingFields(profile).length > 0
+}
+
+export function parentProfileMissingFields(profile) {
+  return [['full_name','姓名'],['phone','电话'],['email','邮箱']].filter(([key]) => !profile?.[key]?.trim()).map(([,label]) => label)
 }
 
 export function parentProfileValues(fullName, phone) {

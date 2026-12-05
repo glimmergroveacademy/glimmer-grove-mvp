@@ -7,7 +7,8 @@ import { transportPricing, transportCharge } from './src/transportPricing.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
-import { parentProfileNeedsCompletion, parentProfileValues, prepareParentAvatar } from './src/parentProfile.js'
+import { parentProfileNeedsCompletion, parentProfileMissingFields, parentProfileValues, prepareParentAvatar } from './src/parentProfile.js'
+import { emptyEmergencyContact, validateEmergencyContacts, emergencyContactsComplete, studentEmergencyContacts, newChildEmergencyContacts } from './src/emergencyContacts.js'
 import { parentPermissionLabels, parentPermissionLabel, parentCanEdit, parentCanPay, childPermission } from './src/parentPermissions.js'
 import { nextMondayISO, homeworkWeekISO, homeworkAccept, homeworkIsPublished, validateHomeworkFiles, validateHomeworkDetails } from './src/homework.js'
 import {
@@ -22,6 +23,7 @@ import {
   saveTeacher,
   saveMyTeacherProfile,
   saveMyParentProfile,
+  saveMyEmergencyContacts,
   parentAvatarUrl,
   publishTeacherHomework,
   downloadTeacherHomework,
@@ -1009,6 +1011,7 @@ async function refreshRemoteData() {
     emergencyContact: student.emergency_contact_name || '',
     emergencyRelationship: student.emergency_contact_relationship || '',
     emergencyPhone: student.emergency_contact_phone || '',
+    emergencyContacts: student.emergency_contacts || [],
     pediatrician: student.pediatrician_name || '',
     pediatricianPhone: student.pediatrician_phone || '',
     notes: student.notes || ''
@@ -1036,20 +1039,63 @@ async function refreshRemoteData() {
   ]
 }
 
+function emergencyContactRows(editorId, contacts, readonly = false) {
+  return contacts.map((contact,index) => `<div class="contact-row" role="row">${[['name','姓名',200],['phone','电话',60],['relationship','关系',100]].map(([key,label,max]) => `<label role="cell"><span class="contact-field-label">${label}</span><input class="field-input" data-contact-field="${key}" id="${editorId}-${key}-${index}" aria-label="第 ${index+1} 位紧急联系人${label}" type="${key === 'phone' ? 'tel' : 'text'}" required maxlength="${max}" value="${escapeHtml(contact[key] || '')}" ${readonly ? 'disabled' : ''}></label>`).join('')}<div class="contact-row-action" role="cell">${!readonly && contacts.length>1 ? `<button class="button secondary compact-action" type="button" data-contact-remove="${index}" aria-label="移除第 ${index+1} 位紧急联系人">移除</button>` : ''}</div></div>`).join('')
+}
+
+function emergencyContactSummary(student) {
+  return studentEmergencyContacts(student).map(contact => [contact.name,contact.relationship,contact.phone].filter(Boolean).map(escapeHtml).join(' · ')).join('<br>') || '未填写'
+}
+
+function emergencyContactEditor(id, values, readonly = false) {
+  const contacts = Array.isArray(values) && values.length ? values : [emptyEmergencyContact()]
+  return `<div id="${id}" class="emergency-contact-editor" data-contact-editor data-readonly="${readonly}"><div role="table" aria-label="紧急联系人表格"><div class="contact-table-head" role="row"><span role="columnheader">姓名</span><span role="columnheader">电话</span><span role="columnheader">关系</span><span role="columnheader">操作</span></div><div class="contact-rows" role="rowgroup">${emergencyContactRows(id,contacts,readonly)}</div></div>${readonly ? '' : `<button class="button secondary" type="button" data-contact-add ${contacts.length>=3 || !emergencyContactsComplete(contacts) ? 'hidden' : ''}>＋ 添加紧急联系人</button>`}<p class="muted tiny">至少 1 位，最多 3 位；每位的姓名、电话、关系均必填。</p></div>`
+}
+
+function rawEmergencyContacts(editor) {
+  return Array.from(editor.querySelectorAll('.contact-row')).map(row => Object.fromEntries(['name','phone','relationship'].map(key => [key,row.querySelector(`[data-contact-field="${key}"]`).value])))
+}
+
+function bindEmergencyContactEditors() {
+  $$('[data-contact-editor]').forEach(editor => {
+    if (editor.dataset.bound || editor.dataset.readonly === 'true') return
+    editor.dataset.bound = 'true'
+    const update = () => {
+      const values = rawEmergencyContacts(editor)
+      editor.querySelector('[data-contact-add]').hidden = values.length>=3 || !emergencyContactsComplete(values)
+    }
+    editor.addEventListener('input',() => { const form=editor.closest('form');if(form) form.dataset.dirty='true';update() })
+    editor.addEventListener('click',event => {
+      const add = event.target.closest('[data-contact-add]')
+      const remove = event.target.closest('[data-contact-remove]')
+      const values = rawEmergencyContacts(editor)
+      if (add && values.length<3 && emergencyContactsComplete(values)) values.push(emptyEmergencyContact())
+      else if (remove && values.length>1) values.splice(Number(remove.dataset.contactRemove),1)
+      else return
+      const form=editor.closest('form');if(form) form.dataset.dirty='true'
+      editor.querySelector('.contact-rows').innerHTML = emergencyContactRows(editor.id,values)
+      update()
+      if (add) editor.querySelectorAll('[data-contact-field="name"]')[values.length-1]?.focus()
+    })
+  })
+}
+
 function parentProfilePage() {
   if (S.role !== 'parent') return '<section class="card"><p class="muted">请切换至家长端查看家长资料。</p></section>'
   if (!S.user) return '<section class="card"><p class="muted">请先登录后修改家长资料。</p></section>'
   const profile = ownParentProfile() || {}
   const needsCompletion = parentProfileNeedsCompletion(profile)
+  const missing = parentProfileMissingFields(profile)
   const email = S.user.email || profile.email || ''
-  return `${head('MY PROFILE', '我的资料', needsCompletion ? '首次进入家长端，请确认家长姓名和联系电话。' : '修改家长资料；老师档案和已有孩子资料会保留。')}
+  return `${head('MY PROFILE', '我的资料', needsCompletion ? '请先完善以下基本资料。' : '修改家长资料；老师档案和已有孩子资料会保留。')}
+    ${needsCompletion ? `<section class="profile-required-alert" role="alert"><span class="profile-alert-icon" aria-hidden="true">!</span><div><h2>请完善信息并保存后继续</h2><p>必填资料：姓名、电话、邮箱。当前待完善：<strong>${missing.join('、')}</strong>。</p><button class="button primary compact-action" type="button" id="complete-parent-profile">去完善资料</button></div></section>` : ''}
     <section class="card parent-profile-card"><form class="auth-form" id="parent-profile-form">
       <div class="parent-avatar-editor"><div class="parent-avatar-preview" id="parent-avatar-preview"></div><div><label class="button secondary" for="parent-avatar-file">选择头像</label><input id="parent-avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden><button class="button secondary" type="button" id="parent-avatar-remove">移除头像</button><p class="muted">支持 JPG、PNG、WebP，图片不超过 10 MB。</p></div></div>
       <label>家长姓名（必填）<input class="field-input" id="parent-profile-name" required maxlength="200" autocomplete="name" value="${escapeHtml(profile.full_name || S.user.user_metadata?.full_name || '')}"></label>
       <label>电话（必填）<input class="field-input" id="parent-profile-phone" type="tel" required maxlength="60" autocomplete="tel" value="${escapeHtml(profile.phone || '')}"></label>
-      <label>登录邮箱<input class="field-input" value="${escapeHtml(email)}" readonly></label>
+      <label>登录邮箱<input class="field-input" id="parent-profile-email" value="${escapeHtml(email)}" readonly></label>
       <p class="muted">登录邮箱暂不支持自行修改，如需更换请联系管理员。</p>
-      <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">保存资料</button></div>
+      <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">${needsCompletion ? '保存并继续' : '保存资料'}</button></div>
     </form></section>
     <section class="card parent-profile-card"><h2>邀请家长</h2><p class="muted">填写邮箱并选择权限即可邀请，也可以暂不分享孩子。以后新增或编辑孩子时再勾选共享，沿用该家长的统一权限。</p>
     ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><label>统一权限<select class="field-input" id="parent-invitation-permission">${permissionOptions('view')}</select></label><p class="muted">仅查看：不能修改或缴费；查看并缴费：可付款；共同管理：可编辑资料和课程申请，仍需学校审核。</p><fieldset class="sharing-options"><legend>共享孩子（选填，可稍后设置）</legend>${S.students.filter(student => student.parentId === S.user.id).map(student => `<label><input type="checkbox" name="invite-student" value="${escapeHtml(student.id)}">${escapeHtml(student.name)}</label>`).join('') || '<p class="muted">暂无自己建立的孩子，可先发送邀请，以后添加孩子时再勾选共享。</p>'}</fieldset><button class="button secondary" type="submit" >发送家长邀请</button></form>`}
@@ -1059,7 +1105,8 @@ function parentProfilePage() {
       const ids = [...(account.student_ids || []), ...(account.received_student_ids || [])]
       const children = S.students.filter(child => ids.includes(child.id)).map(child => escapeHtml(child.name)).join('、')
       return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
-    }).join('')}</ul>` : ''}</section>`
+    }).join('')}</ul>` : ''}</section>
+    <section class="card parent-profile-card"><h2>紧急联系人</h2><p class="muted">至少一位，最多三位。保存后作为家庭默认联系人，新增孩子时自动带入，孩子档案可单独修改。</p><form class="auth-form" id="parent-emergency-form">${emergencyContactEditor('parent-emergency',profile.emergency_contacts || [])}<button class="button primary" type="submit">保存紧急联系人</button></form></section>`
 }
 
 function parentInvitationHistory(email) {
@@ -1194,7 +1241,7 @@ function childrenPage() {
       <div class="child-detail-grid">
         <div><small>生日</small><strong>${student.birthdate || '未填写'}</strong></div>
         <div><small>过敏 / 注意事项</small><strong>${student.allergies || '无'}</strong></div>
-        <div><small>紧急联系人</small><strong>${escapeHtml(student.emergencyContact || '未填写')} · ${escapeHtml(student.emergencyPhone || '')}</strong></div>
+        <div><small>紧急联系人</small><strong>${emergencyContactSummary(student)}</strong></div>
         <div><small>儿医</small><strong>${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '')}</strong></div>
         <div><small>课程申请</small><strong>${appCount} 个</strong></div>
         <div><small>接送申请</small><strong>${transportCount} 个</strong></div>
@@ -1631,8 +1678,8 @@ function compactCourse(course) {
 
 function rosterPage() {
   const enrollments = teacherEnrollments()
-  const rows = enrollments.map((enrollment) => [enrollment.student, enrollment.grade, courseDisplayTitle(courseById(enrollment.courseId)) || enrollment.courseTitle, enrollment.school, enrollment.allergies, '<span class="status paid">正式报名</span>'])
-  return `${head('CLASS ROSTER', '班级名单', '老师端只显示自己负责课程里的正式报名学生。')}<section class="card"><div class="section-title"><div><h2>学生名单</h2><p>${rosterStudentCount(enrollments)} 名学生 · ${rows.length} 条课程报名</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '学校', '过敏信息', '状态']) : '<p class="muted">暂无正式报名学生。管理员确认收款并完成入班后，名单会显示在这里。</p>'}</section>`
+  const rows = enrollments.map((enrollment) => [enrollment.student, enrollment.grade, courseDisplayTitle(courseById(enrollment.courseId)) || enrollment.courseTitle, enrollment.school, enrollment.allergies, emergencyContactSummary(S.students.find(child=>child.id===enrollment.studentId) || {}), '<span class="status paid">正式报名</span>'])
+  return `${head('CLASS ROSTER', '班级名单', '老师端只显示自己负责课程里的正式报名学生。')}<section class="card"><div class="section-title"><div><h2>学生名单</h2><p>${rosterStudentCount(enrollments)} 名学生 · ${rows.length} 条课程报名</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '学校', '过敏信息', '紧急联系人', '状态']) : '<p class="muted">暂无正式报名学生。管理员确认收款并完成入班后，名单会显示在这里。</p>'}</section>`
 }
 
 function adminPage() {
@@ -1755,7 +1802,7 @@ function adminChildDetailPanel(group) {
         <span class="pill">${group.apps.length} 课程 · ${group.transports.length} 接送</span>
       </div>
       <div class="admin-child-grid">
-        ${student ? `<div class="admin-child-section"><strong>紧急联系与健康信息</strong><p>紧急联系人：${escapeHtml(student.emergencyContact || '未填写')} · ${escapeHtml(student.emergencyRelationship || '')} · ${escapeHtml(student.emergencyPhone || '未填写')}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p></div>` : ''}
+        ${student ? `<div class="admin-child-section"><strong>紧急联系与健康信息</strong><p>紧急联系人：${emergencyContactSummary(student)}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p></div>` : ''}
         <div class="admin-child-section"><strong>课程申请</strong>${group.apps.length ? group.apps.map(adminChildCourseItem).join('') : '<p class="muted">暂无课程申请。</p>'}</div>
         <div class="admin-child-section"><strong>接送申请</strong>${group.transports.length ? group.transports.map(adminChildTransportItem).join('') : '<p class="muted">暂无接送申请。</p>'}</div>
       </div>
@@ -1968,6 +2015,7 @@ function applicationModal(course) {
 
 function studentModal(student = {}) {
   const editable = !student.id || canEditChild(student.id)
+  const contacts = student.id ? studentEmergencyContacts(student) : newChildEmergencyContacts(ownParentProfile() || {})
   const { firstName, lastName } = splitStudentName(student.name || '')
   const gradeOptions = gradeLabels
     .map((grade) => `<option value="${grade}" ${normalizeGradeLabel(student.grade) === grade ? 'selected' : ''}>${grade}</option>`)
@@ -1989,8 +2037,7 @@ function studentModal(student = {}) {
       <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}<option value="__other__" ${isOtherSchool ? 'selected' : ''}>Others / 其他学校</option></select></label>
       <label id="other-school-field" ${isOtherSchool ? '' : 'hidden'}>学校名称<input class="field-input" id="profile-student-other-school" value="${isOtherSchool ? escapeHtml(selectedSchool) : ''}" ${isOtherSchool ? 'required' : ''}></label>
       <label>生日<input class="field-input" id="profile-student-birthdate" type="date" value="${student.birthdate || ''}"></label>
-      <div class="form-grid"><label>紧急联系人<input class="field-input" id="profile-emergency-contact" required value="${escapeHtml(student.emergencyContact || '')}"></label><label>与孩子关系<input class="field-input" id="profile-emergency-relationship" required value="${escapeHtml(student.emergencyRelationship || '')}"></label></div>
-      <label>紧急联系电话<input class="field-input" id="profile-emergency-phone" type="tel" required value="${escapeHtml(student.emergencyPhone || '')}"></label>
+      <div><h3>紧急联系人</h3><p class="muted">${student.id ? '该孩子的联系人单独保存，修改不会影响家庭默认或其他孩子。' : contacts.length ? '已带入家庭默认联系人，可为这个孩子单独修改。' : '请填写这个孩子的联系人；也可先到“我的资料”保存家庭默认。'}</p>${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
       <div class="form-grid"><label>儿医姓名 / 诊所<input class="field-input" id="profile-pediatrician" value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话<input class="field-input" id="profile-pediatrician-phone" type="tel" value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
       <label>过敏信息<textarea class="demo-textarea" id="profile-student-allergies" placeholder="没有请填写 None">${escapeHtml(student.allergies || '')}</textarea></label>
       <label>其他注意事项<textarea class="demo-textarea" id="profile-student-notes">${escapeHtml(student.notes || '')}</textarea></label>
@@ -2241,6 +2288,18 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  bindEmergencyContactEditors()
+  $('#parent-emergency-form')?.addEventListener('submit',handleEmergencyContactsSubmit)
+  $('#complete-parent-profile')?.addEventListener('click',() => {
+    const missing = parentProfileMissingFields(ownParentProfile())
+    const input = $(missing.includes('姓名') ? '#parent-profile-name' : missing.includes('电话') ? '#parent-profile-phone' : '#parent-profile-submit')
+    input?.scrollIntoView({behavior:'smooth',block:'center'}); input?.focus()
+  })
+  if ($('#parent-profile-form')) {
+    for (const [label,id] of [['姓名','parent-profile-name'],['电话','parent-profile-phone'],['邮箱','parent-profile-email']]) {
+      if (parentProfileMissingFields(ownParentProfile()).includes(label)) { $('#'+id)?.classList.add('required-field-missing'); $('#'+id)?.setAttribute('aria-invalid','true') }
+    }
+  }
   $$('[data-parent-remove]').forEach(button => button.onclick = () => {
     document.body.insertAdjacentHTML('beforeend', removeSharedParentModal(button.dataset.parentRemove))
     modalBind()
@@ -2284,7 +2343,7 @@ function bind() {
   $('#credit-adjust-form')?.addEventListener('submit', handleCreditAdjustment)
   $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
   $$('[data-sign-out]').forEach((button) => button.addEventListener('click', handleSignOut))
-  $$('[data-page]').forEach((button) => button.onclick = () => { resetParentAvatarDraft(); S.page = button.dataset.page; render() })
+  $$('[data-page]').forEach((button) => button.onclick = () => { resetParentAvatarDraft(); S.page = button.dataset.page; render(); if (S.role === 'parent' && S.user && parentProfileNeedsCompletion(ownParentProfile())) $('.profile-required-alert')?.scrollIntoView({behavior:'smooth',block:'start'}) })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
   $$('[data-thread]').forEach((button) => button.onclick = () => { S.thread = button.dataset.thread; render() })
@@ -3091,6 +3150,22 @@ async function handleParentInvitationSubmit(event) {
   } catch (error) { toast(error.message || '邀请发送失败'); submit.disabled = false }
 }
 
+async function handleEmergencyContactsSubmit(event) {
+  event.preventDefault()
+  if (S.parentProfileSaving) return
+  const button = event.currentTarget.querySelector('[type="submit"]')
+  const basicSave = $('#parent-profile-submit')
+  try {
+    const values = validateEmergencyContacts(rawEmergencyContacts($('#parent-emergency')))
+    S.parentProfileSaving = true; button.disabled = true; if (basicSave) basicSave.disabled = true
+    const contacts = isProductionConnected ? await saveMyEmergencyContacts(values) : values
+    ownParentProfile().emergency_contacts = contacts
+    S.parentProfileSaving = false; S.page = 'parent-profile'; render()
+    toast('紧急联系人已保存，新增孩子时将自动带入')
+  } catch (error) { toast(error.message || '紧急联系人保存失败'); button.disabled = false; if (basicSave) basicSave.disabled = false }
+  finally {S.parentProfileSaving=false}
+}
+
 async function handleHomeworkSubmit(event) {
   event.preventDefault()
   if (S.homeworkPublishing) return
@@ -3501,9 +3576,6 @@ async function handleStudentSubmit(event) {
     school: normalizeSchoolName($('#profile-student-school')?.value.trim()),
     birthdate: normalizeBirthdate($('#profile-student-birthdate')?.value || ''),
     allergies: $('#profile-student-allergies')?.value.trim(),
-    emergencyContact: $('#profile-emergency-contact')?.value.trim(),
-    emergencyRelationship: $('#profile-emergency-relationship')?.value.trim(),
-    emergencyPhone: $('#profile-emergency-phone')?.value.trim(),
     pediatrician: $('#profile-pediatrician')?.value.trim(),
     pediatricianPhone: $('#profile-pediatrician-phone')?.value.trim(),
     notes: $('#profile-student-notes')?.value.trim()
@@ -3511,16 +3583,17 @@ async function handleStudentSubmit(event) {
   if (student.school === '__other__') student.school = $('#profile-student-other-school')?.value.trim()
   try {
     if (!firstName || !lastName || !student.grade || !student.school) throw new Error('请填写孩子 First name、Last name、年级和学校')
-    if (!student.emergencyContact || !student.emergencyRelationship || !student.emergencyPhone) throw new Error('请填写紧急联系人、关系和电话')
+    const contacts = validateEmergencyContacts(rawEmergencyContacts($('#student-emergency')))
+    Object.assign(student,{emergencyContacts:contacts,emergencyContact:contacts[0].name,emergencyPhone:contacts[0].phone,emergencyRelationship:contacts[0].relationship})
+    const sharedEmails = $('#student-sharing-options') ? $$('[name="student-share-email"]:checked').map(input => input.value) : null
     if (isProductionConnected) {
-      const sharedEmails = $('#student-sharing-options') ? $$('[name="student-share-email"]:checked').map(input => input.value) : null
       await saveStudentProfile({ student, sharedEmails })
       await refreshRemoteData()
     } else {
       const existing = S.students.find((item) => item.id === student.id)
       const payload = {
         id: student.id || `stu-${Math.floor(Math.random() * 9000 + 1000)}`,
-        parentId: S.user?.id,
+        parentId: existing?.parentId || S.user?.id,
         name: student.fullName,
         grade: student.grade,
         school: student.school,
@@ -3529,12 +3602,17 @@ async function handleStudentSubmit(event) {
         emergencyContact: student.emergencyContact,
         emergencyRelationship: student.emergencyRelationship,
         emergencyPhone: student.emergencyPhone,
+        emergencyContacts: student.emergencyContacts.map(contact=>({...contact})),
         pediatrician: student.pediatrician,
         pediatricianPhone: student.pediatricianPhone,
         notes: student.notes
       }
       if (existing) Object.assign(existing, payload)
       else S.students.push(payload)
+      if (sharedEmails !== null) S.parentSharingAccounts.forEach(account => {
+        account.student_ids = (account.student_ids || []).filter(id => id !== payload.id)
+        if (sharedEmails.includes(account.email)) account.student_ids.push(payload.id)
+      })
     }
     modal?.remove()
     S.page = 'children'
@@ -3797,6 +3875,7 @@ function paymentPanel(total, invoiceId) {
 }
 
 function modalBind(course) {
+  bindEmergencyContactEditors()
   $('#parent-remove-confirm')?.addEventListener('click', handleRemoveSharedParent)
   const modal = $('#modal')
   $('#transport-destination-form')?.addEventListener('submit', handleTransportDestinationSubmit)
@@ -4200,6 +4279,7 @@ let remoteRefreshInFlight = false
 async function refreshRemoteDataInPlace() {
   if (!isProductionConnected || !S.user || remoteRefreshInFlight) return
   if ($('#modal') || S.homeworkPublishing || $('#homework-form')?.dataset.dirty === 'true' || document.activeElement?.matches?.('input, textarea, select')) return
+  if ($('#parent-emergency-form')?.dataset.dirty === 'true') return
   remoteRefreshInFlight = true
   try {
     await refreshRemoteData()

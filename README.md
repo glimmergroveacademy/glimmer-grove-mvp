@@ -144,6 +144,16 @@ cannot restore access. A parent's incoming access to children owned by the other
 account remains independent. Contact locks serialize removal with sharing and
 acceptance; revoked invitation records remain stored for audit purposes.
 
+Apply `supabase/migrations/20261205040000_emergency_contacts.sql` for the separate
+family emergency-contact form below parent invitations. It requires 1–3 complete
+name/phone/relationship rows when saving contacts. Each new child receives a copy
+of those defaults; per-child edits and future family-default changes do not affect
+siblings or existing children. Legacy single-contact fields stay readable and
+are synchronized to the first saved contact. Family contacts are private profile
+data; shared parents can see/edit only the child copies allowed by their tier.
+Only name, phone and login email gate parent navigation. Emergency-contact saving
+is independent of basic-profile saving and never adds a navigation prerequisite.
+
 Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
 homework publishing. The teacher chooses a completion date with the native date
 picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.

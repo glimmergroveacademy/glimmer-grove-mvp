@@ -121,3 +121,17 @@
 .homework-item > div { min-width: 0; }
 #homework-files { width: 100%; min-width: 0; max-width: 100%; }
 #homework-selected-files { overflow-wrap: anywhere; }
+.profile-required-alert { display: flex; align-items: flex-start; gap: 16px; max-width: 700px; padding: 22px; margin-bottom: 22px; background: #fff0ce; border: 2px solid #b87815; border-left-width: 7px; border-radius: 14px; color: #51370b; scroll-margin-top: 95px; }
+.profile-required-alert h2 { margin: 0 0 10px; font-size: 21px; color: #51370b; }
+.profile-required-alert p { margin: 0 0 15px; line-height: 1.7; }
+.profile-alert-icon { display: grid; place-items: center; flex: 0 0 32px; width: 32px; height: 32px; border-radius: 50%; background: #a36000; color: white; font-size: 24px; font-weight: bold; }
+.required-field-missing { border: 2px solid #b87815 !important; background: #fffaf0 !important; }
+.emergency-contact-editor { min-width: 0; }
+.contact-table-head, .contact-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.15fr) minmax(0,.8fr) 65px; align-items: start; gap: 10px; }
+.contact-table-head { padding: 10px 0; color: var(--green); font-weight: 600; border-bottom: 1px solid #e4e5de; }
+.contact-row { padding: 14px 0; border-bottom: 1px solid #e4e5de; }
+.contact-row label, .contact-row input { min-width: 0; width: 100%; }
+.contact-field-label { display: none; }
+.contact-row-action { padding-top: 2px; }
+.emergency-contact-editor > [data-contact-add] { margin-top: 14px; }
+@media(max-width:600px) { .contact-table-head { display: none; } .contact-row { grid-template-columns: 1fr; gap: 12px; } .contact-field-label { display: block; margin-bottom: 6px; } .profile-required-alert { padding: 16px; gap: 10px; } .profile-required-alert h2 { font-size: 19px; } }

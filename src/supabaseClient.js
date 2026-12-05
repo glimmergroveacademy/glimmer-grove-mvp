@@ -5,6 +5,7 @@ import { transportPricing, transportCharge } from './transportPricing.js'
 import { parentViewData } from './portalRoles.js'
 import { parentProfileValues } from './parentProfile.js'
 import { validateHomeworkFiles, validateHomeworkDetails } from './homework.js'
+import { validateEmergencyContacts, studentEmergencyContacts } from './emergencyContacts.js'
 
 let client
 const REGISTRATION_FEE_CENTS = 5000
@@ -26,7 +27,7 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
-    supabase.from('profiles').select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at'),
+    supabase.from('profiles').select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at, emergency_contacts'),
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
@@ -180,6 +181,7 @@ export async function saveStudentProfile({ student, sharedEmails = null }) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
+  const contacts = validateEmergencyContacts(studentEmergencyContacts(student))
 
   const payload = {
     id: student.id || '',
@@ -188,9 +190,10 @@ export async function saveStudentProfile({ student, sharedEmails = null }) {
     birthdate: student.birthdate || null,
     elementary_school: student.school || '',
     allergies: student.allergies || '',
-    emergency_contact_name: student.emergencyContact || '',
-    emergency_contact_relationship: student.emergencyRelationship || '',
-    emergency_contact_phone: student.emergencyPhone || '',
+    emergency_contact_name: contacts[0].name,
+    emergency_contact_relationship: contacts[0].relationship,
+    emergency_contact_phone: contacts[0].phone,
+    emergency_contacts: contacts,
     pediatrician_name: student.pediatrician || '',
     pediatrician_phone: student.pediatricianPhone || '',
     notes: student.notes || ''
@@ -631,7 +634,7 @@ export async function ensureCurrentUserProfile(user) {
 
   const { data: profile, error } = await supabase
     .from('profiles')
-    .select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at')
+    .select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at, emergency_contacts')
     .eq('id', user.id)
     .maybeSingle()
   if (error) throw error
@@ -750,6 +753,13 @@ export async function parentAvatarUrl(path) {
   const supabase = await getSupabase()
   const { data, error } = await supabase.storage.from('parent-avatars').createSignedUrl(path, 3600)
   return error ? '' : data.signedUrl
+}
+
+export async function saveMyEmergencyContacts(contacts) {
+  const values = validateEmergencyContacts(contacts)
+  const { data,error } = await (await getSupabase()).rpc('save_my_emergency_contacts', {p_contacts:values})
+  if (error) throw error
+  return data
 }
 
 export async function saveMyParentProfile({ fullName, phone, avatar, removeAvatar = false }) {
