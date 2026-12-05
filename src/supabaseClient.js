@@ -49,6 +49,11 @@ export async function loadPortalData({ role, userId } = {}) {
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
   data.homework = homeworkResult.data || []
   data.homeworkError = homeworkResult.error ? '作业暂时无法读取，请刷新后重试' : ''
+  if (role === 'admin') {
+    const {data:overview,error}=await supabase.rpc('admin_student_review_overview')
+    data.adminReviewOverview=overview || {reviews:[],latest_updates:[]}
+    data.adminReviewError=error ? '资料确认状态暂时无法读取，请刷新重试。' : ''
+  }
   if (role !== 'parent') return data
   const reviewTerm = data.terms.find(term => term.status === 'active')
   const [access, permissions, reviews] = await Promise.all([supabase.rpc('my_accessible_student_ids'), supabase.rpc('my_student_permissions'), reviewTerm ? supabase.rpc('my_student_term_review_status',{p_term_id:reviewTerm.id}) : Promise.resolve({data:{}})])
@@ -175,6 +180,14 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
     .single()
   if (error) throw error
   return data
+}
+
+export async function loadStudentProfileStamps(studentId,beforeId=null) {
+  let query=(await getSupabase()).from('student_profile_stamps').select('id,student_id,term_id,event_type,actor_name,actor_email,occurred_at,changed_fields').eq('student_id',studentId).order('id',{ascending:false}).limit(21)
+  if(beforeId != null) query=query.lt('id',beforeId)
+  const {data,error}=await query
+  if(error) throw error
+  return data || []
 }
 
 export async function studentDeletionSummary(studentId) {

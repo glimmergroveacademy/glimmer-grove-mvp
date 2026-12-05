@@ -94,6 +94,22 @@ create table public.student_term_reviews (
 );
 alter table public.student_term_reviews enable row level security;
 
+create table public.student_profile_stamps (
+  id bigint generated always as identity primary key,
+  student_id uuid not null references public.students(id),
+  term_id uuid references public.terms(id),
+  event_type text not null check(event_type in ('profile_created','profile_updated','profile_deleted','term_reviewed','baseline','review_imported')),
+  actor_id uuid,
+  actor_name text not null,
+  actor_email text not null default '',
+  occurred_at timestamptz not null default now(),
+  transaction_id bigint not null default txid_current(),
+  changed_fields text[] not null default '{}',
+  before_snapshot jsonb,
+  after_snapshot jsonb not null
+);
+alter table public.student_profile_stamps enable row level security;
+
 create unique index terms_only_one_active_idx
 on public.terms ((status))
 where status = 'active';

@@ -11,6 +11,8 @@ import { parentProfileNeedsCompletion, parentProfileMissingFields, parentProfile
 import { emptyEmergencyContact, validateEmergencyContacts, emergencyContactsComplete, studentEmergencyContacts, newChildEmergencyContacts } from './src/emergencyContacts.js'
 import { parentPermissionLabels, parentPermissionLabel, parentCanEdit, parentCanPay, childPermission } from './src/parentPermissions.js'
 import { nextMondayISO, homeworkWeekISO, homeworkAccept, homeworkIsPublished, validateHomeworkFiles, validateHomeworkDetails } from './src/homework.js'
+import { studentStampLabels,studentStampChanges,formatStudentStampTime,transportSchoolNames } from './src/studentAudit.js'
+import { schoolLogoFor } from './src/schoolLogos.js'
 import {
   ensureCurrentUserProfile,
   getAuthState,
@@ -22,6 +24,7 @@ import {
   saveStudentProfile,
   studentDeletionSummary,
   confirmStudentDeletion,
+  loadStudentProfileStamps,
   saveTeacher,
   saveMyTeacherProfile,
   saveMyParentProfile,
@@ -93,6 +96,10 @@ const S = {
   parentSharingError: '',
   studentPermissions: {},
   studentReviews: {},
+  adminReviewOverview: {reviews:[],latest_updates:[]},
+  adminReviewError: '',
+  studentAuditRecords: [],
+  studentStampCache: {},
   homeworkPublishing: false,
   homeworkError: '',
   parentInvitationError: '',
@@ -160,6 +167,7 @@ const transportSchools = [
 ]
 
 const normalizeSchoolName = (school = '') => {
+  if (schoolLogoFor(school)) return schoolLogoFor(school).name
   const aliases = {
     'Cactus Ranch': 'Cactus Ranch Elementary',
     'Great Oaks': 'Great Oak'
@@ -185,7 +193,7 @@ const createDemoParentUser = ({ email, fullName, phone }) => ({
 const demoStorageKey = 'glimmer-grove-demo-state-v10'
 const legacyDemoStorageKeys = ['glimmer-grove-demo-state-v1', 'glimmer-grove-demo-state-v2', 'glimmer-grove-demo-state-v3', 'glimmer-grove-demo-state-v4', 'glimmer-grove-demo-state-v5', 'glimmer-grove-demo-state-v6', 'glimmer-grove-demo-state-v7', 'glimmer-grove-demo-state-v8', 'glimmer-grove-demo-state-v9']
 const previousDemoStorageKey = ''
-const demoStateFields = ['students', 'teachers', 'applications', 'transportRequests', 'transportDestinations', 'invoices', 'enrolled', 'payments', 'enrollments', 'messages', 'homework', 'terms', 'credits', 'profiles', 'studentPermissions', 'studentReviews', 'parentSharingAccounts']
+const demoStateFields = ['students', 'teachers', 'applications', 'transportRequests', 'transportDestinations', 'invoices', 'enrolled', 'payments', 'enrollments', 'messages', 'homework', 'terms', 'credits', 'profiles', 'studentPermissions', 'studentReviews', 'parentSharingAccounts','adminReviewOverview','studentAuditRecords']
 
 function loadDemoState() {
   if (isProductionConnected) return
@@ -240,7 +248,7 @@ function saveDemoState() {
 function applyDemoSnapshot(saved = {}) {
   demoStateFields.forEach((field) => {
     if (Array.isArray(saved[field])) S[field] = saved[field]
-    if (['studentPermissions','studentReviews'].includes(field) && saved[field] && typeof saved[field] === 'object' && !Array.isArray(saved[field])) S[field] = saved[field]
+    if (['studentPermissions','studentReviews','adminReviewOverview'].includes(field) && saved[field] && typeof saved[field] === 'object' && !Array.isArray(saved[field])) S[field] = saved[field]
   })
   if (Array.isArray(saved.courses)) courses = saved.courses
 }
@@ -1037,6 +1045,9 @@ async function refreshRemoteData() {
   }))
   S.studentPermissions = data.studentPermissions || {}
   S.studentReviews = data.studentReviews || {}
+  S.adminReviewOverview = data.adminReviewOverview || {reviews:[],latest_updates:[]}
+  S.adminReviewError = data.adminReviewError || ''
+  S.studentStampCache = {}
   S.applications = data.applications.map(mapRemoteApplication)
   S.invoices = data.invoices.map(mapRemoteInvoice)
   S.payments = (data.payments || []).map(mapRemotePayment)
@@ -1462,7 +1473,6 @@ function homeworkDownloadButtons(homework) {
 }
 
 function galleryPage() {
-  const stock = [['月饼制作', '#b77c52', '月'], ['中文故事时间', '#487565', '书'], ['秋日手工', '#c3935b', '秋'], ['户外探索', '#557c55', '行'], ['趣味数学', '#496b82', '数'], ['点心时间', '#a45d4c', '点']]
   const familyCourseIds = new Set(S.enrollments.filter(item => item.status === 'active' && activeChildren().some(child => child.id === item.studentId)).map(item => item.courseId))
   const homeworkRows = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId)) && (S.role !== 'parent' || familyCourseIds.has(homework.courseId))).map((homework) => {
     const course = courseById(homework.courseId)
@@ -1491,10 +1501,8 @@ function galleryPage() {
         ${S.homeworkError ? `<p role="alert">${escapeHtml(S.homeworkError)}</p>` : homeworkRows || '<p class="muted">暂无已发布作业。</p>'}
       </section>`
     : ''
-  return `${head('CLASS MOMENTS', S.role === 'teacher' ? '发布作业、照片和视频' : '日常学习与汇报', S.role === 'teacher' ? '老师发布后，家长端只显示当前班级的最新内容。' : 'Weekly Learning Update', S.role === 'teacher' ? '<label class="button primary" for="photos">▧ 上传课堂内容</label><input id="photos" hidden multiple accept="image/*" type="file">' : '')}
-    ${parentHomework}
-    <div class="privacy-banner"><b>✓</b><div><strong>隐私相册</strong><span>照片和作业文件应存放在 Supabase private bucket，通过短期 signed URL 访问。</span></div></div>
-    <div class="gallery-grid">${S.uploads.map((file) => `<figure><img src="${file.url}" alt="${file.name}"><figcaption><strong>${file.name}</strong><span>刚刚上传 · 老师端</span></figcaption></figure>`).join('')}${stock.map((item, index) => `<figure><div class="photo-placeholder" style="background:${item[1]}"><span>${item[2]}</span><i>Glimmer Grove</i></div><figcaption><strong>${item[0]}</strong><span>9月 ${10 - index}日 · 申老师</span></figcaption></figure>`).join('')}</div>`
+  return `${head('HOMEWORK', '课程作业', S.role === 'parent' ? '查看已报名课程的作业文件和完成时间。' : '查看课程已发布的作业文件和完成时间。')}
+    ${parentHomework || `<section class="homework-list">${S.homeworkError ? `<p role="alert">${escapeHtml(S.homeworkError)}</p>` : homeworkRows || '<p class="muted">暂无已发布作业。</p>'}</section>`}`
 }
 
 function table(rows, heads, courseIds = []) {
@@ -1809,16 +1817,56 @@ function adminChildApplicationGroups() {
     }).transports.push(request)
   })
   return [...groups.values()]
-    .filter((group) => group.apps.length || group.transports.length)
     .sort((a, b) => (a.student || '').localeCompare(b.student || '') || (a.parent || '').localeCompare(b.parent || ''))
 }
 
 function adminChildApplicationQueue(groups = adminChildApplicationGroups()) {
-  if (!groups.length) return '<p class="muted">暂无课程或接送申请。</p>'
+  if (!groups.length) return '<p class="muted">暂无孩子档案或申请。</p>'
   if (!groups.some((group) => group.key === S.adminChildKey)) S.adminChildKey = groups[0]?.key || ''
   const selectedGroup = groups.find((group) => group.key === S.adminChildKey)
   const rows = groups.map(adminChildSummaryRow).join('')
   return `<div class="admin-child-compact-list">${rows}</div>${selectedGroup ? adminChildDetailPanel(selectedGroup) : ''}`
+}
+
+function adminStudentReviewStatus(studentId) {
+  const term = S.terms.find(item => item.id === S.termFilter) || currentReviewTerm()
+  const record = (S.adminReviewOverview.reviews || []).find(item => item.student_id === studentId && item.term_id === term?.id)
+  const label = S.adminReviewError ? '状态读取失败' : isDeletedChild(studentId) ? '已删除' : !term ? '暂无当前学期' : record?.is_current ? '已确认' : record ? '资料已变更，待重新确认' : '未确认'
+  return {term,record,label,klass:record?.is_current && !isDeletedChild(studentId) ? 'paid' : 'pending'}
+}
+
+const studentStampActor = stamp => [stamp?.actor_name || stamp?.reviewer_name || '—',stamp?.actor_email || stamp?.reviewer_email || ''].filter(Boolean).map(escapeHtml).join(' · ')
+
+function adminStudentReviewPanel(studentId) {
+  const {term,record,label,klass} = adminStudentReviewStatus(studentId)
+  if(S.adminReviewError) return `<section class="admin-child-section student-review-summary" role="alert">${escapeHtml(S.adminReviewError)}</section>`
+  const lastUpdate=(S.adminReviewOverview.latest_updates || []).find(item => item.student_id === studentId)
+  return `<section class="admin-child-section student-review-summary"><strong>资料确认 · ${escapeHtml(term ? termDisplayName(term) : '暂无当前学期')}</strong><p><span class="status ${klass}">${escapeHtml(label)}</span></p>${record ? `<p>${record.is_current ? '确认家长' : '上次确认家长'}：${studentStampActor(record)}</p><p>${record.is_current ? '确认时间' : '上次确认时间'}：${formatStudentStampTime(record.reviewed_at)}（美国中部时间）${record.is_imported ? ' · 历史确认记录' : ''}</p>` : '<p class="muted">尚无本学期资料确认记录。</p>'}${lastUpdate ? `<p>最近资料更新：${formatStudentStampTime(lastUpdate.occurred_at)} · ${studentStampActor(lastUpdate)}</p>` : '<p class="muted">尚无启用操作记录后的资料更新。</p>'}</section>`
+}
+
+function adminStudentStampPanel(studentId) {
+  if(!studentId) return ''
+  const cache=S.studentStampCache[studentId]
+  const rows=(cache?.items || []).map(stamp => [formatStudentStampTime(stamp.occurred_at),escapeHtml(studentStampLabels[stamp.event_type] || '资料操作'),studentStampActor(stamp),escapeHtml(stamp.event_type === 'term_reviewed' || stamp.event_type === 'review_imported' ? termDisplayName(S.terms.find(term=>term.id===stamp.term_id) || {name:'对应学期'}) : stamp.event_type==='baseline' ? '启用记录时的既有资料；不代表历史修改人' : studentStampChanges(stamp.changed_fields))])
+  return `<section class="student-audit-log" data-student-audit="${escapeHtml(studentId)}"><h4>资料更新与确认记录</h4><p class="muted tiny">每次更新或重新确认都会留存记录。时间按美国中部时间显示；启用记录之前的修改人无法追溯。</p>${cache?.error ? `<p role="alert">${escapeHtml(cache.error)}</p>` : rows.length ? table(rows,['时间（美国中部）','操作','操作人','更新内容／学期']) : `<p class="muted">${cache?.loaded ? '暂无记录。' : '正在读取记录…'}</p>`}${cache?.hasMore || cache?.error ? `<button class="button secondary" type="button" data-student-stamps="${escapeHtml(studentId)}" ${cache.loading ? 'disabled' : ''}>${cache.error ? '重新读取' : cache.loading ? '读取中…' : '查看更多记录'}</button>` : ''}</section>`
+}
+
+async function loadAdminStudentStamps(studentId,more=false) {
+  if(S.role !== 'admin' || !studentId) return
+  const previous=S.studentStampCache[studentId]
+  if(previous?.loading || (previous?.loaded && !more)) return
+  const cache=previous || {items:[],loaded:false,hasMore:false}
+  S.studentStampCache[studentId]=cache;cache.loading=true;cache.error=''
+  try {
+    const before=more ? cache.items.at(-1)?.id : null
+    const page=await (isProductionConnected ? loadStudentProfileStamps(studentId,before) : Promise.resolve(S.studentAuditRecords.filter(item=>item.student_id===studentId && (before==null || Number(item.id)<Number(before))).sort((a,b)=>Number(b.id)-Number(a.id)).slice(0,21)))
+    cache.items=[...(more ? cache.items : []),...page.slice(0,20)]
+    cache.hasMore=page.length>20;cache.loaded=true
+  } catch(error) {cache.error='操作记录暂时无法读取，请重试。';cache.loaded=false}
+  finally {
+    cache.loading=false
+    if(S.role==='admin' && ['applications','enrollments'].includes(S.page) && S.adminChildKey===studentId && S.studentStampCache[studentId]===cache) render()
+  }
 }
 
 function adminChildSummaryRow(group) {
@@ -1830,9 +1878,9 @@ function adminChildSummaryRow(group) {
     ? [...new Set(group.apps.map((app) => adminStatusLabel(app)[0]))].join(' / ')
     : group.transports.length ? '接送申请' : '无申请'
   return `<button class="admin-child-row ${S.adminChildKey === group.key ? 'active' : ''}" data-admin-child="${group.key}">
-    <span><strong>${group.student}</strong><small>${group.parent} · ${group.grade || '年级待填'} · ${group.school || '学校待填'}</small></span>
+    <span><strong>${group.student}</strong><small>${group.parent} · ${group.grade || '年级待填'} · ${group.school || '学校待填'}</small><small>资料：${escapeHtml(adminStudentReviewStatus(group.studentId).label)}</small></span>
     <span><b>${group.apps.length}</b><small>课程</small></span>
-    <span><b>${group.transports.length}</b><small>接送</small></span>
+    <span class="admin-transport-schools"><b>${escapeHtml(transportSchoolNames(group.transports))}</b><small>接送学校</small></span>
     <span><b>${openItems}</b><small>待处理</small></span>
     <span><b>${paid}/${invoices.length}</b><small>账单已付</small></span>
     <span><b>${usd(due)}</b><small>余额</small></span>
@@ -1849,13 +1897,15 @@ function adminChildDetailPanel(group) {
   return `<article class="admin-child-card admin-child-detail">
       <div class="admin-child-head">
         <div><h3>${group.student}</h3><p>${group.parent} · ${group.grade || '年级待填'} · ${group.school || '学校待填'}</p></div>
-        <span class="pill">${group.apps.length} 课程 · ${group.transports.length} 接送</span>
+        <span class="pill">${group.apps.length} 课程 · 接送：${escapeHtml(transportSchoolNames(group.transports))}</span>
       </div>
       <div class="admin-child-grid">
+        ${adminStudentReviewPanel(group.studentId)}
         ${student ? `<div class="admin-child-section"><strong>紧急联系与健康信息</strong><p>紧急联系人：${emergencyContactSummary(student)}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p></div>` : ''}
         <div class="admin-child-section"><strong>课程申请</strong>${group.apps.length ? group.apps.map(adminChildCourseItem).join('') : '<p class="muted">暂无课程申请。</p>'}</div>
         <div class="admin-child-section"><strong>接送申请</strong>${group.transports.length ? group.transports.map(adminChildTransportItem).join('') : '<p class="muted">暂无接送申请。</p>'}</div>
       </div>
+      ${adminStudentStampPanel(group.studentId)}
       <div class="admin-child-billing">
         <div><strong>账单</strong><span>${invoices.length ? invoices.map((invoice) => `${invoice.id} · ${invoicePeriodLabel(invoice)} · ${usd(invoice.total || 0)} · ${invoice.status || 'open'}`).join('<br>') : '暂无账单'}</span></div>
         <div class="admin-actions">${draftInvoices.map((invoiceGroup) => `<button class="button primary compact-action" data-combined-invoice="${invoiceGroup.key}">生成${invoiceGroup.plan === 'monthly' ? '月度' : '整学期'}合并账单</button>`).join('')}</div>
@@ -1909,7 +1959,7 @@ function transportPage() {
         <label>孩子<select class="field-input" id="transport-student" required>${studentOptions || '<option value="">请先添加孩子</option>'}</select></label>
         <p class="muted tiny">报名新学期接送前，也需核对并保存孩子的本学期资料。</p>
         <label>接送目的地<select class="field-input" id="transport-destination"><option value="">使用孩子资料中的学校</option>${destinations.map((item) => `<option value="${escapeHtml(item.id)}" ${selectedDestination?.id === item.id ? 'selected' : ''}>${escapeHtml(item.school_name)}</option>`).join('')}</select></label>
-        <div class="selected-program"><div class="mini-avatar">校</div><div><strong id="transport-school-summary">${firstSchool || '学校待填'}</strong><span>默认使用孩子资料中的学校，也可选择上方接送目的地。</span></div></div>
+        <div class="selected-program"><div class="transport-school-logo" id="transport-school-logo">${transportSchoolLogo(firstSchool)}</div><div><strong id="transport-school-summary">${escapeHtml(firstSchool || '学校待填')}</strong><span>默认使用孩子资料中的学校，也可选择上方接送目的地。</span></div></div>
         <div class="demo-payment"><b>$</b><div><strong>接送价格</strong><span id="transport-price">${firstPrice}</span></div></div>
         ${duplicateTransport ? '<div class="demo-payment"><b>!</b><div><strong>已有接送申请</strong><span>这个孩子已有待处理、已批准或进行中的接送申请，请勿重复提交。</span></div></div>' : ''}
         <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
@@ -2004,7 +2054,7 @@ function adminActions(app) {
 }
 
 function enrollmentsPage() {
-  const rows = S.enrollments.map((enrollment) => [
+  const rows = S.enrollments.filter(termMatches).map((enrollment) => [
     enrollment.student,
     enrollment.grade,
     enrollment.courseTitle,
@@ -2012,7 +2062,7 @@ function enrollmentsPage() {
     enrollment.school,
     `<span class="status paid">${enrollment.status}</span>`
   ])
-  return `${head('ENROLLMENTS', '正式报名', '付款确认后生成的真实 enrollment 名单。', '<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}<section class="card table-card"><div class="section-title"><div><h2>正式报名名单</h2><p>${rows.length} 条 enrollment</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '老师', '学校', '状态']) : '<p class="muted">暂无正式报名。Admin 确认收款后会自动生成。</p>'}</section>`
+  return `${head('STUDENTS', '学生管理', '查看孩子资料、学期确认状态、操作记录和正式报名。', '<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}${termSelector()}<section class="card table-card"><div class="section-title"><div><h2>孩子资料与学期确认</h2><p>包含尚未提交报名的孩子；点击孩子查看资料与历次记录。</p></div></div>${adminChildApplicationQueue()}</section><section class="card table-card"><div class="section-title"><div><h2>正式报名名单</h2><p>${rows.length} 条报名记录</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '老师', '学校', '状态']) : '<p class="muted">暂无正式报名。管理员确认收款并完成入班后显示。</p>'}</section>`
 }
 
 function backupPage() {
@@ -2351,6 +2401,10 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  bindTransportLogoFallback()
+  $$('[data-student-stamps]').forEach(button => button.onclick=()=>{button.disabled=true;void loadAdminStudentStamps(button.dataset.studentStamps,!S.studentStampCache[button.dataset.studentStamps]?.error)})
+  const stampStudentId=$('[data-student-audit]')?.dataset.studentAudit
+  if(S.role==='admin' && ['applications','enrollments'].includes(S.page) && stampStudentId && !S.studentStampCache[stampStudentId]) void loadAdminStudentStamps(stampStudentId)
   $$('[data-child-delete]').forEach(button => button.onclick = () => openChildDeletion(button.dataset.childDelete))
   bindEmergencyContactEditors()
   $('#parent-emergency-form')?.addEventListener('submit',handleEmergencyContactsSubmit)
@@ -3820,6 +3874,21 @@ function transportPriceForSchool(schoolName) {
   return transportSchools.find(([school]) => school === schoolName)?.[1] || '请联系学校确认价格'
 }
 
+function transportSchoolLogo(school) {
+  const logo=schoolLogoFor(school)
+  return logo ? `<img src="${logo.src}" ${logo.markOnly ? 'class="school-logo-mark"' : ''} alt="${escapeHtml(logo.name)} 标志" width="64" height="64" decoding="async">` : '校'
+}
+
+function bindTransportLogoFallback() {
+  const holder=$('#transport-school-logo')
+  const img=holder?.querySelector('img')
+  if(img) {
+    const fallback=()=>{if(holder.contains(img)) holder.textContent='校'}
+    img.addEventListener('error',fallback,{once:true})
+    if(img.complete && !img.naturalWidth) fallback()
+  }
+}
+
 function updateTransportPrice() {
   const priceBox = $('#transport-price')
   const schoolBox = $('#transport-school-summary')
@@ -3828,6 +3897,8 @@ function updateTransportPrice() {
   const destination = S.transportDestinations.find((item) => item.id === $('#transport-destination')?.value)
   const school = destination?.school_name || student?.school || ''
   if (schoolBox) schoolBox.textContent = school || '学校待填'
+  const logo=$('#transport-school-logo')
+  if(logo) {logo.innerHTML=transportSchoolLogo(school);bindTransportLogoFallback()}
   if (priceBox) priceBox.textContent = destination ? destinationPriceLabel(destination) : school ? transportPriceForSchool(school) : '请先补全孩子学校'
 }
 

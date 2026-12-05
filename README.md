@@ -192,6 +192,27 @@ reactivated enrollments and transport applications, while preserving historical
 enrollments and allowing settlement of existing applications. No review is
 automatically granted to existing children at deployment.
 
+Apply `supabase/migrations/20261205080000_student_profile_stamps.sql` for the
+administrator child review overview and append-only operation stamps. Every real
+profile save records its actor identity, school-local display time, changed fields
+and before/after snapshots; internal updates in one save coalesce into one stamp.
+Every explicit term confirmation is retained separately, even without field
+changes. Review names/emails are frozen at confirmation time. System grade changes
+and empty-child deletion also produce stamps. Existing profiles receive a clearly
+labelled baseline, while existing confirmations import their recorded actor/time;
+earlier unrecorded edit actors are never invented. Only administrators can read
+these stamps or the reviewer identity overview; parents retain the existing
+email-only co-parent privacy model. The admin child list includes children without
+applications and shows deduplicated transport school names instead of counts.
+The same child overview is available from both Applications and Students.
+
+Transport destination badges use locally hosted school artwork in
+`public/school-logos/`; official page and image URLs are retained in its
+`SOURCES.md`. School aliases resolve the former abbreviated names to the same
+badge as the current full destination name. BASIS and Challenger display only the
+left emblem from their official campus-site artwork. The homework page now shows only
+stored homework and its download links, with an empty state when none is published.
+
 Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
 homework publishing. The teacher chooses a completion date with the native date
 picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.
