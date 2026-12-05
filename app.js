@@ -727,7 +727,7 @@ function shell() {
         <div class="top-title"><span>${labels[S.role]}</span><small>${termDisplayName()} · ${modeLabel()}</small></div>
         <div class="top-actions">
           ${S.roles.length > 1 ? `<label class="portal-role-switch">切换身份<select class="field-input" id="portal-role">${S.roles.map((role) => `<option value="${role}" ${role === S.role ? 'selected' : ''}>${labels[role]}</option>`).join('')}</select></label>` : ''}
-          <button class="icon-button bell">♢<i></i></button>${S.role === 'admin' ? `<div class="avatar">${escapeHtml(initials(activeParentName()))}</div>` : `<button class="avatar avatar-button" data-page="${S.role === 'parent' ? 'parent-profile' : 'teacher-profile'}" title="${S.role === 'parent' ? '我的资料' : '老师资料'}" aria-label="${S.role === 'parent' ? '我的资料' : '老师资料'}">${S.parentAvatarUrl || ownParentProfile()?.avatar_data_url ? `<img src="${escapeHtml(S.parentAvatarUrl || ownParentProfile().avatar_data_url)}" alt="我的头像">` : escapeHtml(initials(activeParentName()))}</button>`}
+          ${S.role === 'admin' ? `<div class="avatar">${escapeHtml(initials(activeParentName()))}</div>` : `<button class="avatar avatar-button" data-page="${S.role === 'parent' ? 'parent-profile' : 'teacher-profile'}" title="${S.role === 'parent' ? '我的资料' : '老师资料'}" aria-label="${S.role === 'parent' ? '我的资料' : '老师资料'}">${S.parentAvatarUrl || ownParentProfile()?.avatar_data_url ? `<img src="${escapeHtml(S.parentAvatarUrl || ownParentProfile().avatar_data_url)}" alt="我的头像">` : escapeHtml(initials(activeParentName()))}</button>`}
         </div>
       </header>
       <div class="page-wrap">${page()}</div>
@@ -1601,7 +1601,7 @@ function teacherPage() {
   }
   return `${head('TEACHER WORKSPACE', '老师工作台', `${teacher?.full_name || '老师'} 只能看到自己负责的课程和学生。`, '<button class="button primary" data-page="teacher-profile">编辑我的资料</button>')}
     <div class="stat-grid">${stat('册', '我的课程', String(ownCourses.length), '已分配课程', 'green')}${stat('人', '我的学生', String(rosterStudentCount(ownEnrollments)), '正式报名学生', 'gold')}${stat('◌', '消息', '可用', '家校沟通', 'rust')}</div>
-    <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2><span>日</span></div>${ownCourses.map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="messages"><b>◌</b><strong>打开消息</strong><span>查看家校沟通</span></button></div></section>
+    <section class="two-col"><div class="card"><div class="section-title"><h2>我的课程</h2></div>${ownCourses.map(compactCourse).join('') || '<p class="muted">暂无分配课程</p>'}</div><div class="card quick-actions"><div class="section-title"><h2>快捷操作</h2></div><button data-page="roster"><b>人</b><strong>查看班级名单</strong><span>只显示我的课程学生</span></button><button data-page="messages"><b>◌</b><strong>打开消息</strong><span>查看家校沟通</span></button></div></section>
     <section class="two-col">
       <form class="card auth-form" id="homework-form">
         <div class="section-title"><div><h2>发布本周作业</h2><p>家长登录后可见，不通过邮件发送。</p></div></div>
