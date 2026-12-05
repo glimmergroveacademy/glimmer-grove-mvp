@@ -1040,7 +1040,7 @@ function parentProfilePage() {
     ${S.parentSharingAccounts.length ? `<h3>共享家长</h3><ul>${S.parentSharingAccounts.map(account => {
       const ids = [...(account.student_ids || []), ...(account.received_student_ids || [])]
       const children = S.students.filter(child => ids.includes(child.id)).map(child => escapeHtml(child.name)).join('、')
-      return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子。</p><button class="button secondary compact-action" type="submit">保存权限</button></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
+      return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
     }).join('')}</ul>` : ''}</section>`
 }
 
@@ -2216,6 +2216,10 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $$('[data-parent-remove]').forEach(button => button.onclick = () => {
+    document.body.insertAdjacentHTML('beforeend', removeSharedParentModal(button.dataset.parentRemove))
+    modalBind()
+  })
   $$('.parent-permission-form').forEach(form => form.addEventListener('submit', handleParentPermissionSubmit))
   $('#parent-invitation-email')?.addEventListener('change', event => {
     const account = S.parentSharingAccounts.find(item => item.email === event.target.value.trim().toLowerCase())
@@ -3077,6 +3081,28 @@ async function handleParentInvitationSubmit(event) {
   } catch (error) { toast(error.message || '邀请发送失败'); submit.disabled = false }
 }
 
+function removeSharedParentModal(email) {
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>移除共享家长</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>确定移除 <strong>${escapeHtml(email)}</strong> 吗？</p><p>该家长将无法查看、缴费或修改您分享的所有孩子资料、报名和账单，尚未接受的旧邀请也会失效。</p><p><strong>孩子资料、历史报名和账单都会保留，不会删除。</strong></p><p class="muted">以后如需再次共享，请重新发送邀请，并由对方接受。</p></div><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button danger" type="button" id="parent-remove-confirm" data-email="${escapeHtml(email)}">确认移除</button></div></div></div>`
+}
+
+async function handleRemoveSharedParent(event) {
+  const button = event.currentTarget
+  const email = button.dataset.email
+  try {
+    button.disabled = true
+    if (isProductionConnected) {
+      const { error } = await (await getSupabase()).rpc('remove_shared_parent', { p_email: email })
+      if (error) throw error
+      await refreshRemoteData()
+    } else {
+      S.parentSharingAccounts = S.parentSharingAccounts.filter(account => account.email !== email)
+      S.parentInvitations = S.parentInvitations.filter(invitation => invitation.recipient_email !== email)
+    }
+    $('#modal')?.remove()
+    render(); toast('共享家长已移除，孩子资料、历史报名和账单均已保留')
+  } catch (error) { toast(error.message || '移除失败，请稍后重试'); button.disabled = false }
+}
+
 async function handleParentPermissionSubmit(event) {
   event.preventDefault()
   const form = event.currentTarget
@@ -3704,6 +3730,7 @@ function paymentPanel(total, invoiceId) {
 }
 
 function modalBind(course) {
+  $('#parent-remove-confirm')?.addEventListener('click', handleRemoveSharedParent)
   const modal = $('#modal')
   $('#transport-destination-form')?.addEventListener('submit', handleTransportDestinationSubmit)
   $('#destination-copy-source')?.addEventListener('change', (event) => copyDestinationToForm(event.target.value))

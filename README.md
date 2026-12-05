@@ -131,6 +131,17 @@ Existing full-management shares retain `manage` on migration. Read access stays
 independent of write/payment access; RLS, RPC triggers and server payment checks
 enforce the same levels. Renamed implementation helpers are not client-callable.
 
+Apply `supabase/migrations/20261205010000_remove_shared_parent.sql` to add removal
+from My profile > Shared parents. Confirmation revokes the selected parent's
+access to every child shared by the caller, including read, edit and payment
+access, and invalidates accepted, pending and in-flight outgoing invitations.
+Child profiles, application/enrollment history, invoices, payments, accounts and
+other guardians' access are preserved. Re-sharing requires a fresh invitation
+and recipient acceptance; old links, permission edits and stale child forms
+cannot restore access. A parent's incoming access to children owned by the other
+account remains independent. Contact locks serialize removal with sharing and
+acceptance; revoked invitation records remain stored for audit purposes.
+
 Apply `supabase/migrations/20261204010300_teacher_invitations.sql` after the teacher
 contact migration to enable manual invitations and additive teacher membership.
 Creating or editing a teacher never sends email. Admins use Send invitation or
