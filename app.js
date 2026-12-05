@@ -20,6 +20,8 @@ import {
   courseDeletionSummary,
   confirmCourseDeletion,
   saveStudentProfile,
+  studentDeletionSummary,
+  confirmStudentDeletion,
   saveTeacher,
   saveMyTeacherProfile,
   saveMyParentProfile,
@@ -509,11 +511,12 @@ const adminStatusLabel = (app) => {
   const plan = ['payment_open', 'invoiced', 'paid'].includes(app.status) ? paymentPlanLabel(app) : ''
   return [`${label}${plan ? `(${plan})` : ''}`, labelClass]
 }
-const canParentPay = (app) => !applicationHasDeletedCourse(app) && ['payment_open', 'invoiced'].includes(app.status)
+const canParentPay = (app) => !isDeletedChild(app.studentId) && !applicationHasDeletedCourse(app) && ['payment_open', 'invoiced'].includes(app.status)
 const parentSchoolStatus = (app) => {
   return parentAppLabel(app.status)[0]
 }
 const parentApplicationNote = (app) => {
+  if (isDeletedChild(app.studentId)) return '孩子档案已删除，此申请仅供查看历史记录。'
   if (applicationHasDeletedCourse(app)) return '相关课程已标记为已删除，此申请仅供查看历史记录。'
   if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '付款已确认，等待学校最终确认入班。'
   if (app.status === 'submitted') return '申请已提交，等待学校审核。'
@@ -526,6 +529,7 @@ const parentApplicationNote = (app) => {
   return '申请已提交。学校会在有更新时通知你。'
 }
 const parentNextAction = (app) => {
+  if (isDeletedChild(app.studentId)) return '孩子档案已删除，相关操作已关闭。'
   if (applicationHasDeletedCourse(app)) return '相关课程已删除，当前仅可查看历史记录。'
   if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '下一步：等待学校确认入班'
   if (canParentPay(app)) return '下一步：完成付款'
@@ -559,8 +563,11 @@ const parentProgress = (app) => {
 const activeParentEmail = () => S.user?.email || 'shenshiqian@outlook.com'
 const ownParentProfile = () => S.user ? S.profiles.find((profile) => profile.id === S.user.id) : null
 const permissionForChild = id => childPermission(S.students.find(child => child.id === id), S.user?.id, S.studentPermissions)
-const canEditChild = id => S.role !== 'parent' || parentCanEdit(permissionForChild(id))
-const canPayChild = id => S.role !== 'parent' || parentCanPay(permissionForChild(id))
+const isDeletedChild = id => Boolean(S.students.find(child => child.id === id)?.deletedAt)
+const activeChildren = () => S.students.filter(child => !child.deletedAt)
+const canEditChild = id => !isDeletedChild(id) && (S.role !== 'parent' || parentCanEdit(permissionForChild(id)))
+const canPayChild = id => !isDeletedChild(id) && (S.role !== 'parent' || parentCanPay(permissionForChild(id)))
+const canDeleteChild = child => Boolean(S.user && child && !child.deletedAt && (child.parentId === S.user.id || S.role === 'admin'))
 const permissionOptions = selected => Object.entries(parentPermissionLabels).map(([value,label]) => `<option value="${value}" ${selected === value ? 'selected' : ''}>${label}</option>`).join('')
 const activeParentName = () => ownParentProfile()?.full_name || S.user?.user_metadata?.full_name || S.user?.email?.split('@')[0] || 'Ian / Shiqian'
 const initials = (text) => (text || 'GG').split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
@@ -587,7 +594,7 @@ const teacherCourses = () => {
   const teacher = currentTeacher()
   return teacher ? courses.filter((course) => !courseIsDeleted(course) && course.teacherId === teacher.id) : []
 }
-const teacherEnrollments = () => teacherRosterEnrollments(currentTeacher(), courses, S.enrollments)
+const teacherEnrollments = () => teacherRosterEnrollments(currentTeacher(), courses, S.enrollments.filter(item => !isDeletedChild(item.studentId)))
 const adminMessageThreadId = (parentId = S.user?.id || 'demo-parent') => `admin:${parentId}`
 const schoolSenderNames = ['学校管理员', '招生办公室', 'Office']
 const messageSideFromRole = (role) => ['admin', 'teacher'].includes(role) ? 'school' : 'parent'
@@ -1006,6 +1013,7 @@ async function refreshRemoteData() {
     name: student.full_name,
     grade: normalizeGradeLabel(student.grade),
     gradeSchoolYear: student.grade_school_year,
+    deletedAt: student.deleted_at || '',
     school: student.elementary_school,
     birthdate: safeBirthdate(student.birthdate),
     allergies: student.allergies || '',
@@ -1129,7 +1137,7 @@ function parentProfilePage() {
       <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">${needsCompletion ? '保存并继续' : '保存资料'}</button></div>
     </form></section>
     <section class="card parent-profile-card"><h2>邀请家长</h2><p class="muted">填写邮箱并选择权限即可邀请，也可以暂不分享孩子。以后新增或编辑孩子时再勾选共享，沿用该家长的统一权限。</p>
-    ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><label>统一权限<select class="field-input" id="parent-invitation-permission">${permissionOptions('view')}</select></label><p class="muted">仅查看：不能修改或缴费；查看并缴费：可付款；共同管理：可编辑资料和课程申请，仍需学校审核。</p><fieldset class="sharing-options"><legend>共享孩子（选填，可稍后设置）</legend>${S.students.filter(student => student.parentId === S.user.id).map(student => `<label><input type="checkbox" name="invite-student" value="${escapeHtml(student.id)}">${escapeHtml(student.name)}</label>`).join('') || '<p class="muted">暂无自己建立的孩子，可先发送邀请，以后添加孩子时再勾选共享。</p>'}</fieldset><button class="button secondary" type="submit" >发送家长邀请</button></form>`}
+    ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><label>统一权限<select class="field-input" id="parent-invitation-permission">${permissionOptions('view')}</select></label><p class="muted">仅查看：不能修改或缴费；查看并缴费：可付款；共同管理：可编辑资料和课程申请，仍需学校审核。</p><fieldset class="sharing-options"><legend>共享孩子（选填，可稍后设置）</legend>${activeChildren().filter(student => student.parentId === S.user.id).map(student => `<label><input type="checkbox" name="invite-student" value="${escapeHtml(student.id)}">${escapeHtml(student.name)}</label>`).join('') || '<p class="muted">暂无自己建立的孩子，可先发送邀请，以后添加孩子时再勾选共享。</p>'}</fieldset><button class="button secondary" type="submit" >发送家长邀请</button></form>`}
     ${S.parentInvitationError ? `<p role="alert">${escapeHtml(S.parentInvitationError)}</p>` : ''}
     ${parentInvitationHistory(email)}
     ${S.parentSharingAccounts.length ? `<h3>共享家长</h3><ul>${S.parentSharingAccounts.map(account => {
@@ -1179,7 +1187,7 @@ function home() {
     </section>
     ${billingReminderCard()}
     <div class="stat-grid parent-stats">
-      ${stat('孩', '孩子数量', String(children || S.students.length || 0), '按孩子分组查看申请', 'green')}
+      ${stat('孩', '孩子数量', String(activeChildren().length), '按孩子分组查看申请', 'green')}
       ${stat('审', '等待学校处理', String(waiting.length), '审核 / 决定 / 开放付款', 'gold')}
       ${stat('$', '需要付款', String(paymentOpen.length), '只在对应申请开放', paymentOpen.length ? 'rust' : 'green')}
     </div>
@@ -1264,14 +1272,13 @@ function applicationCards(apps) {
 }
 
 function childrenPage() {
-  const rows = S.students.map((student) => {
+  const rows = activeChildren().map((student) => {
     const appCount = parentApplications().filter((app) => app.studentId === student.id).length
     const transportCount = S.transportRequests.filter((request) => request.studentId === student.id).length
     return `<article class="child-card">
       <div class="application-card-head"><div><p class="item-title">${student.name}</p><p class="item-meta">${student.grade || '年级待填'} · ${student.school || '学校待填'}</p></div><div class="mini-avatar">${initials(student.name)}</div></div>
       <div class="child-detail-grid">
-        <div><small>生日</small><strong>${student.birthdate || '未填写'}</strong></div>
-        <div><small>过敏 / 注意事项</small><strong>${student.allergies || '无'}</strong></div>
+        <div><small>过敏 / 注意事项</small><strong>${escapeHtml(student.allergies || '未填写')}</strong></div>
         <div><small>紧急联系人</small><strong>${emergencyContactSummary(student)}</strong></div>
         <div><small>儿医</small><strong>${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '')}</strong></div>
         <div><small>课程申请</small><strong>${appCount} 个</strong></div>
@@ -1281,12 +1288,13 @@ function childrenPage() {
         <span class="muted">${parentPermissionLabel(permissionForChild(student.id))}</span><button class="button secondary" data-child-edit="${student.id}">${canEditChild(student.id) ? '编辑档案' : '查看档案'}</button>
         ${canEditChild(student.id) ? `<button class="button primary" data-child-course="${student.id}">添加课程</button>` : ''}
         <button class="button secondary" data-child-transport="${student.id}">${canEditChild(student.id) ? '申请接送' : '查看接送'}</button>
+        ${canDeleteChild(student) ? `<button class="button secondary child-delete-button" data-child-delete="${student.id}">删除孩子</button>` : ''}
       </div>
     </article>`
   }).join('')
   return `${head('CHILDREN', '孩子档案', '先添加孩子资料，再为孩子添加课程和接送申请。', '<button class="button primary" data-child-new>＋ 添加孩子</button>')}
     <section class="card">
-      <div class="section-title"><div><h2>我的孩子</h2><p>学校、年级、生日和注意事项都归属于孩子档案。</p></div></div>
+      <div class="section-title"><div><h2>我的孩子</h2><p>学校、年级、紧急联系和健康信息都归属于孩子档案。</p></div></div>
       ${rows ? `<div class="child-grid">${rows}</div>` : '<p class="muted">还没有孩子档案。请先添加孩子，再申请课程或接送服务。</p>'}
     </section>`
 }
@@ -1313,7 +1321,7 @@ function coursesPage(camp = false) {
       ${!camp ? `<label class="field-label">种类<select class="field-input" id="course-category-filter"><option value="">所有种类</option>${categories.map((category) => `<option value="${escapeHtml(category)}" ${filters.category === category ? 'selected' : ''}>${escapeHtml(category)}</option>`).join('')}</select></label>` : ''}
       <label class="field-label">适用年级<select class="field-input" id="course-grade-filter"><option value="">所有年级</option>${gradeLabels.map((grade) => `<option value="${grade}" ${filters.grade === grade ? 'selected' : ''}>${grade}</option>`).join('')}</select></label>
       <label class="field-label">卡片排序<select class="field-input" id="course-card-sort">${[['default', '默认顺序'], ['name-asc', '课程名称：升序'], ['name-desc', '课程名称：降序'], ['grade-asc', '适用年级：从低到高'], ['grade-desc', '适用年级：从高到低']].map(([value, label]) => `<option value="${value}" ${filters.sort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-      ${S.role === 'parent' ? `<label class="field-label">孩子<select class="field-input" id="course-student-filter"><option value="">所有孩子</option>${S.students.map((student) => `<option value="${student.id}" ${S.courseStudentFilter === student.id ? 'selected' : ''}>${escapeHtml(student.name)} · ${escapeHtml(student.grade)}</option>`).join('')}</select></label>` : ''}
+      ${S.role === 'parent' ? `<label class="field-label">孩子<select class="field-input" id="course-student-filter"><option value="">所有孩子</option>${activeChildren().map((student) => `<option value="${student.id}" ${S.courseStudentFilter === student.id ? 'selected' : ''}>${escapeHtml(student.name)} · ${escapeHtml(student.grade)}</option>`).join('')}</select></label>` : ''}
     </div>
     ${visibleCourses.length ? `<div class="course-grid">${visibleCourses.map(courseCard).join('')}</div><p class="muted" id="course-filter-empty" hidden>没有符合当前筛选条件的${camp ? ' Camp' : '课程'}。</p>` : `<section class="card"><p class="muted">${S.role === 'admin' ? `暂无${camp ? ' Camp' : '课程'}，可点击上方按钮新建。` : `当前学期暂无开放报名的${camp ? ' Camp' : '课程'}。`}</p></section>`}`
 }
@@ -1444,7 +1452,7 @@ function homeworkDownloadButtons(homework) {
 
 function galleryPage() {
   const stock = [['月饼制作', '#b77c52', '月'], ['中文故事时间', '#487565', '书'], ['秋日手工', '#c3935b', '秋'], ['户外探索', '#557c55', '行'], ['趣味数学', '#496b82', '数'], ['点心时间', '#a45d4c', '点']]
-  const familyCourseIds = new Set(S.enrollments.filter(item => item.status === 'active' && S.students.some(child => child.id === item.studentId)).map(item => item.courseId))
+  const familyCourseIds = new Set(S.enrollments.filter(item => item.status === 'active' && activeChildren().some(child => child.id === item.studentId)).map(item => item.courseId))
   const homeworkRows = S.homework.filter((homework) => !courseIsDeleted(courseById(homework.courseId)) && (S.role !== 'parent' || familyCourseIds.has(homework.courseId))).map((homework) => {
     const course = courseById(homework.courseId)
     const teacherName = courseTeacherName(course || { teacher: homework.teacher })
@@ -2029,8 +2037,8 @@ function applicationModal(course) {
   const priceSummary = courseAllowsMonthly(course)
     ? `${usd(courseSemesterTuition(course, months))} / semester · ${usd(courseMonthlyTuition(course))} / month · 可一次性付清或按月支付`
     : `${usd(courseSemesterTuition(course, months))} / semester · 仅整学期付款`
-  const studentPicker = S.students.length
-    ? `<label class="field-label">选择孩子</label><div class="student-picker">${S.students.map((student) => {
+  const studentPicker = activeChildren().length
+    ? `<label class="field-label">选择孩子</label><div class="student-picker">${activeChildren().map((student) => {
       const alreadyApplied = hasActiveCourseApplication(student.id, course.id)
       const eligible = courseFitsStudent(course, student) && canEditChild(student.id)
       return `<button class="student-option ${selectedStudent?.id === student.id ? 'selected' : ''}" data-student-pick="${student.id}" ${alreadyApplied || !eligible ? 'disabled' : ''}><div class="mini-avatar">${initials(student.name)}</div><div><strong>${student.name}</strong><span>${!canEditChild(student.id) ? '当前权限不能申请课程' : alreadyApplied ? '已申请这门课' : !eligible ? '年级不适用' : `${student.grade || '年级待填'} · ${student.school || '学校待填'}`}</span></div></button>`
@@ -2079,11 +2087,11 @@ function studentModal(student = {}) {
       <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}<option value="__other__" ${isOtherSchool ? 'selected' : ''}>Others / 其他学校</option></select></label>
       <label id="other-school-field" ${isOtherSchool ? '' : 'hidden'}>学校名称<input class="field-input" id="profile-student-other-school" value="${isOtherSchool ? escapeHtml(selectedSchool) : ''}" ${isOtherSchool ? 'required' : ''}></label>
       <div><h3>紧急联系人</h3><p class="muted">${editable ? '可勾选“我的资料”中已保存的联系人，也可在下方填写或修改。' : ''}该孩子的联系人单独保存，不会修改家庭默认或其他孩子。</p>${editable && familyContacts.length ? `<fieldset class="sharing-options" id="student-family-contacts"><legend>从我的紧急联系人中选择</legend>${familyContacts.map((contact,index) => `<label><input type="checkbox" data-family-contact="${index}" ${matched.has(index) ? 'checked' : ''}>${escapeHtml(contact.name)} · ${escapeHtml(contact.relationship)}</label>`).join('')}</fieldset>` : editable ? '<p class="muted">“我的资料”中暂无已保存的紧急联系人，可先在下方填写。</p>' : ''}${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
-      <div class="form-grid"><label>儿医姓名 / 诊所<input class="field-input" id="profile-pediatrician" value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话<input class="field-input" id="profile-pediatrician-phone" type="tel" value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
-      <label>过敏信息<textarea class="demo-textarea" id="profile-student-allergies" placeholder="没有请填写 None">${escapeHtml(student.allergies || '')}</textarea></label>
+      <div class="form-grid"><label>儿医姓名 / 诊所（必填）<input class="field-input" id="profile-pediatrician" required value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话（必填）<input class="field-input" id="profile-pediatrician-phone" type="tel" required value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
+      <label>过敏信息（必填；没有请填“无”或 None）<textarea class="demo-textarea" id="profile-student-allergies" required placeholder="没有请填写“无”或 None">${escapeHtml(student.allergies || '')}</textarea></label>
       <label>其他注意事项<textarea class="demo-textarea" id="profile-student-notes">${escapeHtml(student.notes || '')}</textarea></label>
       ${S.parentSharingError ? `<p role="alert">${escapeHtml(S.parentSharingError)}</p>` : !student.id || student.parentId === S.user?.id ? `<fieldset class="sharing-options" id="student-sharing-options"><legend>分享给已邀请的家长（选填）</legend><p class="muted">勾选后，对方接受邀请即可按该家长的统一权限访问此孩子。取消勾选将停止共享此孩子。</p>${S.parentSharingAccounts.map(account => `<label><input type="checkbox" name="student-share-email" value="${escapeHtml(account.email)}" ${account.student_ids?.includes(student.id) ? 'checked' : ''}>${escapeHtml(account.email)} · ${parentPermissionLabel(account.permission)}${account.accepted ? '' : '（待接受邀请）'}</label>`).join('') || '<p class="muted">暂无受邀家长，可先保存孩子，再到“我的资料”发送邀请。</p>'}</fieldset>` : '<p class="muted">此孩子由另一位家长分享给您，资料修改取决于您获授的权限；共享范围由档案建立者管理。</p>'}
-      </fieldset><div class="modal-actions"><button class="button secondary" type="button" data-close>${editable ? '取消' : '关闭'}</button>${editable ? '<button class="button primary" type="submit">保存孩子</button>' : ''}</div>
+      </fieldset><div class="modal-actions">${canDeleteChild(student) ? `<button class="button secondary child-delete-button" type="button" data-child-delete="${student.id}">删除孩子</button>` : ''}<button class="button secondary" type="button" data-close>${editable ? '取消' : '关闭'}</button>${editable ? '<button class="button primary" type="submit">保存孩子</button>' : ''}</div>
     </form></div></div>`
 }
 
@@ -2329,6 +2337,7 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $$('[data-child-delete]').forEach(button => button.onclick = () => openChildDeletion(button.dataset.childDelete))
   bindEmergencyContactEditors()
   $('#parent-emergency-form')?.addEventListener('submit',handleEmergencyContactsSubmit)
   $('#complete-parent-profile')?.addEventListener('click',() => {
@@ -2465,8 +2474,8 @@ function bind() {
   filterEnrollmentSummary()
   $$('[data-apply]').forEach((button) => button.onclick = () => {
     if (!requireParentProfileForAction()) return
-    if (S.students.length && !S.students.some(child => canEditChild(child.id))) return toast('当前权限不允许申请或调整课程')
-    if (!S.students.length) {
+    if (activeChildren().length && !activeChildren().some(child => canEditChild(child.id))) return toast('当前权限不允许申请或调整课程')
+    if (!activeChildren().length) {
       S.page = 'children'
       render()
       toast('请先添加孩子档案')
@@ -3604,6 +3613,62 @@ function createCombinedInvoice(groupKey) {
   toast(`合并账单已生成：${invoice.id}`)
 }
 
+async function openChildDeletion(studentId) {
+  const student = S.students.find(child => child.id === studentId)
+  if (!canDeleteChild(student)) return toast('只有建立档案的家长或管理员可以删除孩子')
+  if (S.childDeletionOpening || $('#student-delete-layer')) return
+  S.childDeletionOpening = true
+  const previousFocus = document.activeElement
+  try {
+    const summary = isProductionConnected ? await studentDeletionSummary(studentId) : {
+      name:student.name,
+      applicationCount:S.applications.filter(item => item.studentId === studentId).length,
+      enrollmentCount:S.enrollments.filter(item => item.studentId === studentId).length,
+      transportCount:S.transportRequests.filter(item => item.studentId === studentId).length,
+      invoiceCount:S.invoices.filter(item => item.studentId === studentId).length
+    }
+    const blocked = ['applicationCount','enrollmentCount','transportCount','invoiceCount'].some(key => Number(summary[key] || 0)>0)
+    document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="student-delete-layer"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="student-delete-heading"><div class="modal-head"><h2 id="student-delete-heading">${blocked ? '无法删除孩子' : '确认删除孩子'}</h2><button class="icon-button" type="button" data-child-delete-cancel aria-label="关闭删除确认">×</button></div><form class="modal-content auth-form" id="student-delete-form"><p>孩子：<strong>${escapeHtml(summary.name)}</strong></p><p>已有 ${summary.applicationCount} 条课程申请、${summary.enrollmentCount} 条报名、${summary.transportCount || 0} 条接送申请、${summary.invoiceCount} 张账单。</p><p class="child-delete-warning">${blocked ? '此孩子已有申请、报名或账单记录，不能删除。相关资料与操作保持原样。' : '此档案没有报名或账单记录。删除后将从日常孩子列表隐藏，不能自行恢复。'}</p>${blocked ? '' : '<label>请输入孩子完整姓名，确认删除<input class="field-input" id="student-delete-name" required autocomplete="off" value=""></label>'}<div class="admin-actions"><button class="button secondary" type="button" data-child-delete-cancel>${blocked ? '关闭' : '取消'}</button>${blocked ? '' : '<button class="button child-delete-button" type="submit" id="student-delete-confirm" disabled>确认删除</button>'}</div></form></div></div>`)
+    const layer = $('#student-delete-layer')
+    const input = $('#student-delete-name')
+    const submit = $('#student-delete-confirm')
+    let busy = false
+    const close = () => {if (!busy) {layer.remove();if(previousFocus?.isConnected) previousFocus.focus()}}
+    layer.querySelectorAll('[data-child-delete-cancel]').forEach(button => {button.onclick = close})
+    layer.addEventListener('keydown',event => {
+      if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();close()}
+      if (event.key === 'Tab') {
+        const fields = Array.from(layer.querySelectorAll('input,button')).filter(el => !el.disabled)
+        const first=fields[0],last=fields.at(-1)
+        if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
+        else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
+      }
+    })
+    if (blocked) {layer.querySelector('[data-child-delete-cancel]').focus();return}
+    input.oninput = () => {submit.disabled = busy || input.value !== summary.name}
+    $('#student-delete-form').onsubmit = async event => {
+      event.preventDefault()
+      if (busy || input.value !== summary.name) return
+      busy = true;submit.disabled = true;input.disabled = true
+      layer.querySelectorAll('[data-child-delete-cancel]').forEach(button => {button.disabled = true})
+      try {
+        if (isProductionConnected) await confirmStudentDeletion(studentId,input.value)
+        student.deletedAt = new Date().toISOString()
+        for (const key of ['courseStudentFilter','applicationStudentId','transportStudentId']) if (S[key] === studentId) S[key] = ''
+        layer.remove();$('#modal')?.remove();S.page='children';render()
+        toast('孩子档案已删除')
+        if (isProductionConnected) {try {await refreshRemoteData();render()} catch {toast('孩子档案已删除，请刷新查看最新资料')}}
+      } catch (error) {
+        busy=false;input.disabled=false;submit.disabled=input.value!==summary.name
+        layer.querySelectorAll('[data-child-delete-cancel]').forEach(button => {button.disabled=false})
+        toast(error.message || '删除失败，请稍后重试')
+      }
+    }
+    input.focus()
+  } catch (error) {toast(error.message || '无法读取孩子档案，请稍后重试')}
+  finally {S.childDeletionOpening=false}
+}
+
 async function handleStudentSubmit(event) {
   event.preventDefault()
   if ($('#profile-student-id')?.value && !canEditChild($('#profile-student-id').value)) return toast('当前权限只能查看孩子资料')
@@ -3625,6 +3690,7 @@ async function handleStudentSubmit(event) {
   if (student.school === '__other__') student.school = $('#profile-student-other-school')?.value.trim()
   try {
     if (!firstName || !lastName || !student.grade || !student.school) throw new Error('请填写孩子 First name、Last name、年级和学校')
+    if (!student.pediatrician || !student.pediatricianPhone || !student.allergies) throw new Error('请填写儿医姓名／诊所、儿医联系电话和过敏信息；没有过敏请填写“无”或 None')
     const contacts = validateEmergencyContacts(rawEmergencyContacts($('#student-emergency')))
     Object.assign(student,{emergencyContacts:contacts,emergencyContact:contacts[0].name,emergencyPhone:contacts[0].phone,emergencyRelationship:contacts[0].relationship})
     const sharedEmails = $('#student-sharing-options') ? $$('[name="student-share-email"]:checked').map(input => input.value) : null
@@ -3893,6 +3959,7 @@ async function cancelStripeCheckout(invoiceId, button) {
 
 function paymentPanel(total, invoiceId) {
   const historicalInvoice = S.invoices.find((item) => item.id === invoiceId)
+  if (S.role !== 'admin' && isDeletedChild(historicalInvoice?.studentId)) return '<p class="course-readonly-notice">孩子档案已删除，此账单仅供查看历史，缴费和 Credit 操作已关闭。</p>'
   if (S.role === 'parent' && !canPayChild(historicalInvoice?.studentId)) return '<p class="course-readonly-notice">当前权限为“仅查看”，可以查看账单和付款记录，不能缴费或抵扣 Credit。</p>'
   if (S.role !== 'admin' && invoiceHasDeletedCourse(historicalInvoice)) return '<p class="course-readonly-notice">相关课程已标记为已删除，此账单仅供查看，付款和 Credit 操作已关闭。</p>'
   const invoice = S.invoices.find((item) => item.id === invoiceId)
@@ -3917,6 +3984,7 @@ function paymentPanel(total, invoiceId) {
 }
 
 function modalBind(course) {
+  $$('[data-child-delete]').forEach(button => button.onclick = () => openChildDeletion(button.dataset.childDelete))
   bindEmergencyContactEditors()
   bindStudentFamilyContacts()
   $('#parent-remove-confirm')?.addEventListener('click', handleRemoveSharedParent)
@@ -3968,7 +4036,7 @@ function modalBind(course) {
   if (!course) return
 
   let step = 1
-  const initialStudent = S.students.find((student) => student.id === S.applicationStudentId && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id)) || S.students.find((student) => courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id))
+  const initialStudent = activeChildren().find((student) => canEditChild(student.id) && student.id === S.applicationStudentId && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id)) || activeChildren().find((student) => canEditChild(student.id) && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id))
   const draft = { student: {}, selectedStudentId: initialStudent?.id || '', paymentPreference: '一次性付清', note: '', busService: false, includeBookFee: Boolean(course.bookFee) }
   $$('[data-student-pick]').forEach((button) => {
     button.onclick = () => {
@@ -4321,7 +4389,7 @@ window.addEventListener('storage', (event) => {
 let remoteRefreshInFlight = false
 async function refreshRemoteDataInPlace() {
   if (!isProductionConnected || !S.user || remoteRefreshInFlight) return
-  if ($('#modal') || S.homeworkPublishing || $('#homework-form')?.dataset.dirty === 'true' || document.activeElement?.matches?.('input, textarea, select')) return
+  if ($('#modal') || $('#student-delete-layer') || S.homeworkPublishing || $('#homework-form')?.dataset.dirty === 'true' || document.activeElement?.matches?.('input, textarea, select')) return
   if ($('#parent-emergency-form')?.dataset.dirty === 'true') return
   remoteRefreshInFlight = true
   try {

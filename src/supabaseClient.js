@@ -176,12 +176,25 @@ export async function saveTransportRequest({ studentId, schoolName, serviceType,
   return data
 }
 
+export async function studentDeletionSummary(studentId) {
+  const {data,error}=await (await getSupabase()).rpc('student_deletion_summary',{p_student_id:studentId})
+  if (error) throw error
+  return data
+}
+
+export async function confirmStudentDeletion(studentId,name) {
+  const {data,error}=await (await getSupabase()).rpc('confirm_student_deletion',{p_student_id:studentId,p_name:name})
+  if (error) throw error
+  return data
+}
+
 export async function saveStudentProfile({ student, sharedEmails = null }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
   const contacts = validateEmergencyContacts(studentEmergencyContacts(student))
+  if (!student.pediatrician?.trim() || !student.pediatricianPhone?.trim() || !student.allergies?.trim()) throw new Error('请填写儿医姓名／诊所、儿医联系电话和过敏信息；没有过敏请填写“无”或 None')
 
   const payload = {
     id: student.id || '',

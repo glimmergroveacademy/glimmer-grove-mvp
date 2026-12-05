@@ -167,6 +167,18 @@ stale child forms must refresh before saving after an automatic advancement.
 Child school options use the current term's transport destination names, with
 Other retained. Birthdays are no longer collected; existing values stay stored.
 
+Apply `20261205060000_required_student_health.sql` and then
+`20261205061000_student_soft_deletion.sql` from `supabase/migrations/` for required
+pediatrician/clinic, pediatrician phone and allergy information on child saves
+(use None/无 for no allergies), and owner/admin-only confirmed child deletion.
+Deletion requires the exact child name and is blocked if any course application,
+enrollment, transport request or invoice exists, including historical records.
+Eligible deleted children are hidden from daily lists and
+cannot be edited, enrolled, shared anew, paid for or advanced to another grade.
+Historical billing remains readable. Shared guardians cannot delete the owner's child. Existing
+incomplete health records remain readable and do not block scheduled grade jobs;
+their next profile save requires complete health information.
+
 Apply `supabase/migrations/20261205020000_homework_file_uploads.sql` for real weekly
 homework publishing. The teacher chooses a completion date with the native date
 picker (default: next Monday in America/Chicago) and 1–5 files, up to 20 MB each.
