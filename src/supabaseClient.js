@@ -23,7 +23,7 @@ export async function loadPortalData({ role, userId } = {}) {
   const supabase = await getSupabase()
   if (!supabase) return null
 
-  const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }, { data: portalMessages }, { data: courseMessages }] = await Promise.all([
+  const [{ data: courses }, { data: teachers }, { data: terms }, { data: profiles }, { data: students }, { data: applications }, { data: invoices }, { data: payments }, { data: enrollments }, { data: transportRequests }, { data: portalMessages, error: portalMessageError }, { data: courseMessages, error: courseMessageError }] = await Promise.all([
     supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
@@ -47,6 +47,7 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('teacher_weekly_updates').select('id,course_id,teacher_id,title,due_on,homework,week_key,published_at,teacher_homework_files(id,file_name,mime_type,size_bytes,status)').eq('status','published').is('deleted_at',null).order('published_at',{ascending:false})
   ])
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
+  data.messageError = portalMessageError || courseMessageError ? '通知暂时无法读取，请刷新重试。' : ''
   data.homework = homeworkResult.data || []
   data.homeworkError = homeworkResult.error ? '作业暂时无法读取，请刷新后重试' : ''
   if (role === 'admin') {
@@ -466,15 +467,15 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
     const amount = courseTuitionCents(course, plan, billingMonths)
     if (amount) {
       const monthlyCourse = coursePricing(course, billingMonths).monthly != null
-      rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' && monthlyCourse ? 'monthly tuition' : 'semester tuition'}`, amount_cents: amount })
+      rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' && monthlyCourse ? '月学费' : '学期学费'}`, amount_cents: amount })
     }
     if (plan === 'semester' && choice.include_book_fee && course.book_fee_cents) {
-      rows.push({ description: `${course.title || 'Course'} book fee`, amount_cents: course.book_fee_cents })
+      rows.push({ description: `${course.title || 'Course'} 书本/材料费`, amount_cents: course.book_fee_cents })
     }
     return rows
   })
   if (plan === 'semester') {
-    items.push({ description: 'Registration fee', amount_cents: REGISTRATION_FEE_CENTS })
+    items.push({ description: '注册费', amount_cents: REGISTRATION_FEE_CENTS })
   }
 
   const transportItem = transportInvoiceItem(transportRequests?.[0], plan)
@@ -503,7 +504,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
       item_key: `application:${application.id}:${plan}`,
       invoice_type: plan,
       period_key: periodKey,
-      label: plan === 'monthly' ? 'Monthly invoice（课程 + 校车）' : 'Full semester invoice（课程 + 校车 + 一次性费用）',
+      label: plan === 'monthly' ? '月度账单（课程 + 校车）' : '整学期账单（课程 + 校车 + 一次性费用）',
       base_amount_cents: totalCents,
       total_cents: totalCents,
       status: 'unpaid',
@@ -521,7 +522,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
   return invoice
 }
 
-export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = 'Admin manual confirmation', reference = '' }) {
+export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = '管理员手动确认收款', reference = '' }) {
   const supabase = await getSupabase()
   const now = new Date().toISOString()
 
@@ -644,7 +645,7 @@ function transportInvoiceItem(request, plan) {
   const amount = transportCharge(request, plan)
   if (!amount) return null
   return {
-    description: `${request.school_name || 'Transport'} ${plan === 'monthly' && transportPricing(request).monthly != null ? 'monthly transport' : 'semester transport'}`,
+    description: `${request.school_name || 'Transport'} ${plan === 'monthly' && transportPricing(request).monthly != null ? '月度校车费' : '学期校车费'}`,
     amount_cents: Math.round(amount * 100)
   }
 }

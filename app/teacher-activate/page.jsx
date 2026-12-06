@@ -1,5 +1,6 @@
 'use client'
 
+import { errorLabel } from '../../src/uiLabels.js'
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@supabase/supabase-js'
 
@@ -27,7 +28,7 @@ export default function TeacherActivationPage() {
         const { data: context, error: contextError } = await client.current.rpc('teacher_invitation_context', invitation.current)
         if (contextError) throw contextError
         if (live) { setEmail(context.email); setCanKeepLogin(context.canKeepLogin); setReady(true); setStatus('') }
-      } catch (error) { if (live) setStatus(error.message) }
+      } catch (error) { if (live) setStatus(errorLabel(error.message)) }
     }
     initialize()
     return () => { live = false }
@@ -55,7 +56,7 @@ export default function TeacherActivationPage() {
       const { error } = await client.current.rpc('accept_teacher_invitation', invitation.current)
       if (error) throw error
       window.location.assign('/')
-    } catch (error) { setStatus(error.message || '激活失败，请稍后重试。'); setBusy(false) }
+    } catch (error) { setStatus(errorLabel(error.message) || '激活失败，请稍后重试。'); setBusy(false) }
   }
 
   return <div className="auth-shell"><div className="auth-card">

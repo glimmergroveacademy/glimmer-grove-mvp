@@ -1,5 +1,6 @@
 'use client'
 
+import { errorLabel } from '../../src/uiLabels.js'
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@supabase/supabase-js'
 import { parentProfileValues } from '../../src/parentProfile.js'
@@ -40,7 +41,7 @@ export default function ParentJoinPage() {
           setExisting(Boolean(profile))
           setReady(true); setStatus('')
         }
-      } catch (error) { if (live) setStatus(error.message) }
+      } catch (error) { if (live) setStatus(errorLabel(error.message)) }
     }
     initialize()
     return () => { live = false }
@@ -65,7 +66,7 @@ export default function ParentJoinPage() {
         if (acceptanceError) throw acceptanceError
       }
       window.location.assign('/')
-    } catch (error) { setStatus(error.message || '保存失败，请稍后重试。'); setBusy(false) }
+    } catch (error) { setStatus(errorLabel(error.message) || '保存失败，请稍后重试。'); setBusy(false) }
   }
 
   return <div className="auth-shell"><div className="auth-card">

@@ -1,5 +1,6 @@
 'use client'
 
+import { errorLabel } from '../../src/uiLabels.js'
 import { useState } from 'react'
 import { createClient } from '@supabase/supabase-js'
 
@@ -28,7 +29,7 @@ export default function ResetPasswordPage() {
     const { error } = await supabase.auth.updateUser({ password })
     if (!error) await supabase.auth.signOut()
     setLoading(false)
-    setStatus(error ? error.message : '密码已更新，请返回登录。')
+    setStatus(error ? errorLabel(error.message) : '密码已更新，请返回登录。')
   }
 
   return (
@@ -41,7 +42,7 @@ export default function ResetPasswordPage() {
             <span>Glimmer Grove Academy</span>
           </div>
         </div>
-        <span className="eyebrow">PASSWORD RESET</span>
+        <span className="eyebrow">密码重置</span>
         <h1>设置新密码</h1>
         <p>请输入新密码。保存后可以用新密码重新登录。</p>
         <form className="auth-form" onSubmit={handleSubmit}>

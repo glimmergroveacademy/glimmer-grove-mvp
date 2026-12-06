@@ -1,5 +1,6 @@
 'use client'
 
+import { errorLabel } from '../../src/uiLabels.js'
 import { useState } from 'react'
 import { createClient } from '@supabase/supabase-js'
 
@@ -47,7 +48,7 @@ export default function ForgotPasswordPage() {
     })
     setLoading(false)
     if (!error) startCooldown(60 * 60)
-    setStatus(error ? error.message : '重置密码邮件已发送，请检查邮箱。')
+    setStatus(error ? errorLabel(error.message) : '重置密码邮件已发送，请检查邮箱。')
   }
 
   return (
@@ -60,12 +61,12 @@ export default function ForgotPasswordPage() {
             <span>Glimmer Grove Academy</span>
           </div>
         </div>
-        <span className="eyebrow">PASSWORD RESET</span>
+        <span className="eyebrow">密码重置</span>
         <h1>找回密码</h1>
         <p>输入你注册时使用的邮箱，我们会发送一封重置密码邮件。</p>
         <form className="auth-form" onSubmit={handleSubmit}>
           <label>
-            Email
+            邮箱
             <input
               required
               type="email"
