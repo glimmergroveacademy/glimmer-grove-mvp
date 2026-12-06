@@ -144,6 +144,8 @@
 .transport-application-layout { display: block; width: 100%; }
 .transport-application-layout #transport-form { width: 100%; margin: 0; }
 #parent-transport-requests { margin-top: 20px; }
+.request-history-panel { margin-top: 20px; }
+.request-history-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .child-delete-warning { color: #922e20; background: #fff2ed; border-left: 4px solid #b34d3b; padding: 12px; line-height: 1.7; }
 .homework-attachments { display: flex; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .homework-attachments button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }

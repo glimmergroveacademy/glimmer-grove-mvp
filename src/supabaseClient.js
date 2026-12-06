@@ -161,7 +161,7 @@ export async function saveTransportDestination(destination) {
 }
 
 export async function saveTransportRequest({ studentId, scheduleNote = '', seatRequirement, destinationId,semesterFeeCents,monthlyFeeCents,replaceId=null,replaceUpdatedAt=null }) {
-  if(!destinationId || !Number.isInteger(semesterFeeCents) || semesterFeeCents<0) throw new Error('请重新选择当前学期的接送学校并确认价格')
+  if(!destinationId || !Number.isInteger(semesterFeeCents) || semesterFeeCents<0) throw new Error('请重新选择当前学期的校车学校并确认价格')
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
@@ -458,7 +458,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
   const billingMonths = Number(application.terms?.billing_months || SEMESTER_MONTHS)
   const monthlyAllowed = courseChoices.some((choice) => choice.courses && coursePricing(choice.courses, billingMonths).monthly != null) || (transportRequests?.[0] && transportPricing(transportRequests[0]).monthly != null)
   if (plan === 'monthly' && !monthlyAllowed) {
-    throw new Error('这个申请不支持月付：课程未设置月费，也没有已批准的接送服务')
+    throw new Error('这个申请不支持月付：课程未设置月费，也没有已批准的校车服务')
   }
   const items = courseChoices.flatMap((choice) => {
     const course = choice.courses || {}
@@ -503,7 +503,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
       item_key: `application:${application.id}:${plan}`,
       invoice_type: plan,
       period_key: periodKey,
-      label: plan === 'monthly' ? 'Monthly invoice（课程 + 接送）' : 'Full semester invoice（课程 + 接送 + 一次性费用）',
+      label: plan === 'monthly' ? 'Monthly invoice（课程 + 校车）' : 'Full semester invoice（课程 + 校车 + 一次性费用）',
       base_amount_cents: totalCents,
       total_cents: totalCents,
       status: 'unpaid',
@@ -817,91 +817,22 @@ export async function saveMyParentProfile({ fullName, phone, avatar, removeAvata
   return { profile, avatarUrl: await parentAvatarUrl(profile.avatar_path) }
 }
 
-export async function submitParentApplication({ user, student, course, note, busService, includeBookFee }) {
+export async function loadParentRequestHistory(studentIds,beforeId=null) {
+  if(!studentIds.length) return {records:[],hasMore:false}
+  let query=(await getSupabase()).from('parent_request_events').select('id,request_kind,request_id,student_id,term_id,event_type,occurred_at,snapshot').in('student_id',studentIds).order('id',{ascending:false}).limit(51)
+  if(beforeId!=null) query=query.lt('id',beforeId)
+  const {data,error}=await query
+  if(error) throw error
+  return {records:(data || []).slice(0,50),hasMore:(data || []).length>50}
+}
+
+export async function submitParentApplication({ user, student, course, note, includeBookFee }) {
   if (course.deletedAt || course.deleted_at || course.status === 'deleted') throw new Error('课程已删除，无法申请')
   const supabase = await getSupabase()
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
-
-  const { data: term, error: termError } = await supabase
-    .from('terms')
-    .select('id, name')
-    .eq('status', 'active')
-    .eq('application_open', true)
-    .order('starts_on', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  if (termError) throw termError
-  if (!term) throw new Error('No active term found. Run supabase/seed.sql in Supabase SQL Editor first.')
-  if (course.termId && course.termId !== term.id) throw new Error('学期已切换，请刷新页面后重新选择课程')
-
-  if (!student.id) throw new Error('请先添加孩子档案，再提交申请')
-  const { data: allowed, error: accessError } = await supabase.rpc('can_edit_student', { p_student: student.id })
-  if (accessError || !allowed) throw new Error('您没有管理此孩子的权限，请刷新后重试')
-  const { data: existingStudent, error: existingStudentError } = await supabase.from('students').select('id,parent_id').eq('id', student.id).single()
-  if (existingStudentError) throw existingStudentError
-  const studentId = existingStudent.id
-
-  const { data: existingApplication, error: existingApplicationError } = await supabase
-    .from('applications')
-    .select('id, status')
-    .eq('student_id', studentId)
-    .eq('term_id', term.id)
-    .maybeSingle()
-  if (existingApplicationError) throw existingApplicationError
-  if (existingApplication && !['submitted', 'withdrawn'].includes(existingApplication.status)) {
-    throw new Error('这个孩子本学期的申请已进入审核流程，请联系学校调整课程')
-  }
-
-  const courseTitle = course.title || course.id
-  let application = existingApplication
-  if (!application) {
-    const { data: newApplication, error: applicationError } = await supabase
-      .from('applications')
-      .insert({
-        parent_id: existingStudent.parent_id,
-        student_id: studentId,
-        term_id: term.id,
-        requested_bus_service: Boolean(busService),
-        parent_notes: [note, `Requested course: ${courseTitle}`].filter(Boolean).join('\n')
-      })
-      .select('id, status, created_at')
-      .single()
-    if (applicationError) throw applicationError
-    application = newApplication
-  } else if (application.status === 'withdrawn') {
-    const { data: restoredApplication, error: restoreError } = await supabase
-      .from('applications')
-      .update({
-        status: 'submitted',
-        requested_bus_service: Boolean(busService),
-        parent_notes: [note, `Requested course: ${courseTitle}`].filter(Boolean).join('\n'),
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', application.id)
-      .select('id, status, created_at')
-      .single()
-    if (restoreError) throw restoreError
-    application = restoredApplication
-  }
-
-  if (course.id && /^[0-9a-f-]{36}$/i.test(course.id)) {
-    const { data: existingChoice, error: existingChoiceError } = await supabase
-      .from('application_course_choices')
-      .select('id')
-      .eq('application_id', application.id)
-      .eq('course_id', course.id)
-      .maybeSingle()
-    if (existingChoiceError) throw existingChoiceError
-    if (!existingChoice) {
-      const { error: choiceError } = await supabase.from('application_course_choices').insert({
-        application_id: application.id,
-        course_id: course.id,
-        include_book_fee: Boolean(includeBookFee),
-        priority: 1
-      })
-      if (choiceError) throw choiceError
-    }
-  }
-
-  return { application, studentId, term }
+  const {data,error}=await supabase.rpc('submit_parent_course_application',{
+    p_student_id:student.id,p_course_id:course.id,p_parent_note:note || '',p_include_book_fee:Boolean(includeBookFee)
+  })
+  if(error) throw error
+  return data
 }
