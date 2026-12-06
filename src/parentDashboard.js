@@ -2,7 +2,7 @@ export function summarizeParentRequests(applications,transportRequests,canPay=()
   const courses=applications.filter(item=>!item.supersededAt)
   const buses=transportRequests.filter(item=>!item.supersededAt)
   return {
-    current:[...courses,...buses].filter(item=>item.status!=='withdrawn'),
+    current:[...courses,...buses].filter(item=>!['withdrawn','cancelled'].includes(item.status)),
     waiting:[...courses.filter(item=>['submitted','under_review'].includes(item.status)),...buses.filter(item=>item.status==='pending')],
     paymentOpen:courses.filter(canPay)
   }

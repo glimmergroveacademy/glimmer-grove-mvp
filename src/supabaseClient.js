@@ -50,6 +50,11 @@ export async function loadPortalData({ role, userId } = {}) {
   data.messageError = portalMessageError || courseMessageError ? '通知暂时无法读取，请刷新重试。' : ''
   data.homework = homeworkResult.data || []
   data.homeworkError = homeworkResult.error ? '作业暂时无法读取，请刷新后重试' : ''
+  const [waitlist,transportPayments] = await Promise.all([supabase.rpc('my_transport_waitlist_positions'),supabase.rpc('my_transport_payment_states')])
+  data.transportRequests.forEach(request => {
+    request.waitlist_position = waitlist.data?.[request.id] ?? null
+    request.payment_state = transportPayments.data?.[request.id] ?? null
+  })
   if (role === 'admin') {
     const {data:overview,error}=await supabase.rpc('admin_student_review_overview')
     data.adminReviewOverview=overview || {reviews:[],latest_updates:[]}
@@ -176,7 +181,7 @@ export async function saveTransportRequest({ studentId, scheduleNote = '', seatR
 }
 
 export async function loadStudentProfileStamps(studentId,beforeId=null) {
-  let query=(await getSupabase()).from('student_profile_stamps').select('id,student_id,term_id,event_type,actor_name,actor_email,occurred_at,changed_fields').eq('student_id',studentId).order('id',{ascending:false}).limit(21)
+  let query=(await getSupabase()).from('student_profile_stamps').select('id,student_id,term_id,event_type,actor_name,actor_email,occurred_at,changed_fields').eq('student_id',studentId).order('id',{ascending:false}).limit(6)
   if(beforeId != null) query=query.lt('id',beforeId)
   const {data,error}=await query
   if(error) throw error
@@ -239,6 +244,12 @@ export async function updateTransportRequestStatus({ requestId, status }) {
     .select('id, status')
     .single()
   if (error) throw error
+  return data
+}
+
+export async function cancelTransportSeat(requestId) {
+  const { data, error } = await (await getSupabase()).rpc('cancel_transport_seat', { p_request_id: requestId })
+  if(error) throw error
   return data
 }
 
@@ -449,8 +460,10 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
 
   const { data: transportRequests, error: transportError } = await supabase
     .from('transport_requests')
-    .select('school_name, schedule_note, status, semester_fee_cents, monthly_fee_cents')
+    .select('id, school_name, schedule_note, status, semester_fee_cents, monthly_fee_cents')
     .eq('student_id', application.student_id)
+    .eq('term_id', application.term_id)
+    .is('superseded_at', null)
     .in('status', ['approved', 'active'])
   if (transportError) throw transportError
 
@@ -500,6 +513,7 @@ export async function openPaymentForApplication({ applicationId, paymentPlan = '
       student_id: application.student_id,
       application_id: application.id,
       term_id: application.term_id,
+      transport_request_id: transportItem ? transportRequests[0].id : null,
       invoice_category: 'course',
       item_key: `application:${application.id}:${plan}`,
       invoice_type: plan,
