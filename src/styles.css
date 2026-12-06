@@ -129,6 +129,15 @@
 .profile-fields:disabled input, .profile-fields:disabled select, .profile-fields:disabled textarea { opacity: 1; color: var(--ink, #173f36); }
 .button.child-delete-button { color: #a53627; background: #fff2ed; border: 1px solid #d9aaa1; }
 .button.child-delete-button:hover { background: #f8dfd7; }
+.child-card { display: flex; flex-direction: column; min-width: 0; }
+.child-review-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; margin-bottom: 16px; border-radius: 10px; background: #f0f6f1; }
+.child-review-banner.needs-review { background: #fff5df; border: 1px solid #ebd3a2; }
+.child-review-banner .button { white-space: normal; }
+.child-comanagers { color: var(--green); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; margin: 8px 0 0; }
+.child-card-footer { display: flex; justify-content: flex-end; margin-top: auto; padding-top: 18px; }
+.child-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.child-detail-grid > div { min-width: 0; overflow-wrap: anywhere; }
+.child-detail-grid > .child-allergy-detail { grid-column: 1 / -1; }
 .child-delete-warning { color: #922e20; background: #fff2ed; border-left: 4px solid #b34d3b; padding: 12px; line-height: 1.7; }
 .homework-attachments { display: flex; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .homework-attachments button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }

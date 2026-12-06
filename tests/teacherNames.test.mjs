@@ -12,9 +12,12 @@ test('Parent views use preferred name; admin and teacher views keep full name', 
   assert.equal(teacherDisplayName({ ...teacher, preferred_name: '  Mrs. Shen  ' }, 'parent'), 'Mrs. Shen')
 })
 
-test('Missing display names never fall back to a full name in parent views', () => {
-  for (const preferred_name of ['', '  ', null, undefined]) assert.equal(teacherDisplayName({ ...teacher, preferred_name }, 'parent', teacher.full_name), '老师')
-  assert.equal(teacherDisplayName(undefined, 'parent', teacher.full_name), '老师')
+test('Missing preferred names fall back to full names, including legacy course names', () => {
+  for (const preferred_name of ['', '  ', null, undefined]) assert.equal(teacherDisplayName({ ...teacher, preferred_name }, 'parent'), teacher.full_name)
+  assert.equal(teacherDisplayName({full_name:'  Shiqian Shen  ',preferred_name:' '},'parent'),teacher.full_name)
+  assert.equal(teacherDisplayName(undefined, 'parent', teacher.full_name), teacher.full_name)
+  assert.equal(teacherDisplayName(undefined, 'parent'), '老师')
+  assert.equal(teacherDisplayName({full_name:' ',preferred_name:null}, 'parent', '  '), '老师')
   assert.equal(teacherDisplayName(undefined, 'parent', 'TBD'), 'TBD')
   assert.equal(teacherDisplayName(undefined, 'admin', teacher.full_name), teacher.full_name)
 })
@@ -26,10 +29,11 @@ test('Course IDs win over stale names; legacy name matches must be unique', () =
   assert.equal(teacherForCourse([teacher, { ...teacher, id: 't2' }], { teacher: teacher.full_name }), undefined)
 })
 
-test('Messages use the sender account and support legacy tuples without showing full names to parents', () => {
+test('Messages prefer the sender preferred name and fall back to the original sender name', () => {
   assert.equal(teacherSenderDisplayName([teacher], { senderId: 'account1', senderName: teacher.full_name }, 'parent'), 'Mrs. Shen')
   assert.equal(teacherSenderDisplayName([teacher], { senderName: teacher.full_name }, 'parent'), 'Mrs. Shen')
-  assert.equal(teacherSenderDisplayName([teacher], { senderId: 'unknown', senderName: teacher.full_name }, 'parent'), '老师')
+  assert.equal(teacherSenderDisplayName([teacher], { senderId: 'unknown', senderName: teacher.full_name }, 'parent'), teacher.full_name)
+  assert.equal(teacherSenderDisplayName([{...teacher,preferred_name:''}], {senderId:'account1',senderName:'Old Name'}, 'parent'),teacher.full_name)
   assert.equal(teacherSenderDisplayName([teacher], { senderId: 'account1', senderName: 'Old Name' }, 'admin'), teacher.full_name)
 })
 

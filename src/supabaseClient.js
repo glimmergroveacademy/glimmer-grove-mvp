@@ -60,7 +60,8 @@ export async function loadPortalData({ role, userId } = {}) {
   if (access.error || permissions.error || reviews.error) throw new Error('暂时无法核对孩子共享权限或学期资料确认状态，请刷新后重试')
   const visible = parentViewData(data, userId, access.data || [])
   const courseIds = new Set(visible.enrollments.filter(item => item.status === 'active').map(item => item.course_id))
-  return { ...visible, homework: data.homework.filter(item => courseIds.has(item.course_id)), studentPermissions: permissions.data || {}, studentReviews:reviews.data || {} }
+  const comanagers = await supabase.rpc('my_student_comanager_names')
+  return { ...visible, homework: data.homework.filter(item => courseIds.has(item.course_id)), studentPermissions: permissions.data || {}, studentReviews:reviews.data || {}, studentComanagers:comanagers.data || {}, studentComanagerError:comanagers.error ? '共同管理信息暂时无法读取，请刷新重试。' : '' }
 }
 
 export async function publishTeacherHomework({ courseId, title, due, files }) {

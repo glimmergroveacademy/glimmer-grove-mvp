@@ -1,6 +1,6 @@
 export function teacherDisplayName(teacher, role, fallback = '老师') {
-  if (role !== 'parent') return teacher?.full_name?.trim() || fallback || '老师'
-  return teacher?.preferred_name?.trim() || (!teacher && ['TBD', '待定'].includes(fallback) ? fallback : '老师')
+  const fullName = teacher?.full_name?.trim() || fallback?.trim() || '老师'
+  return role === 'parent' ? teacher?.preferred_name?.trim() || fullName : fullName
 }
 
 export function teacherForCourse(teachers, course) {
