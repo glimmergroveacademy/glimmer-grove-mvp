@@ -49,6 +49,7 @@ import {
   updateTransportRequestStatus,
   updateApplicationAdminNotes,
   updateApplicationStatus,
+  withdrawParentRequest,
   updateInvoiceAdminFields
 } from './src/supabaseClient.js'
 
@@ -82,6 +83,8 @@ const S = {
     camp: { name: '', grade: '', sort: 'default' }
   },
   transportStudentId: '',
+  transportSubmitting: false,
+  transportFeedback: '',
   authMode: 'login',
   confirmationEmail: '',
   loading: isProductionConnected,
@@ -127,9 +130,9 @@ const S = {
 
 const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
-  parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['camp', '⛺', 'Camp'], ['gallery', '✎', '作业'], ['transport', '🚗', '接送'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
+  parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['transport', '🚗', '接送'], ['camp', '⛺', 'Camp'], ['gallery', '✎', '作业'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息'], ['teacher-profile', '⚙', '我的资料']],
-  admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['transport', '🚗', '接送'], ['courses', '📚', '课程'], ['camp', '⛺', 'Camp'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
+  admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['courses', '📚', '课程'], ['transport', '🚗', '接送'], ['camp', '⛺', 'Camp'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
 const messageBadgeCount = () => {
   if (S.role === 'teacher') return S.messages.filter((message) => String(message[0]).startsWith('course:')).length
@@ -344,6 +347,7 @@ const transportInvoiceForRequest = (request) => {
   if (!request) return null
   const directInvoice = S.invoices.find((invoice) => invoice.transportRequestIds?.includes(request.id))
   if (directInvoice) return directInvoice
+  if (request.replacesRequestId) return null
   const appIds = S.applications
     .filter((app) => app.studentId === request?.studentId)
     .map((app) => app.id)
@@ -515,6 +519,7 @@ const parentSchoolStatus = (app) => {
   return parentAppLabel(app.status)[0]
 }
 const parentApplicationNote = (app) => {
+  if (app.status==='withdrawn') return '此申请已撤回，历史记录已保留。'
   if (isDeletedChild(app.studentId)) return '孩子档案已移除，此申请仅供查看历史记录。'
   if (applicationHasDeletedCourse(app)) return '相关课程已标记为已删除，此申请仅供查看历史记录。'
   if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '付款已确认，等待学校最终确认入班。'
@@ -528,6 +533,7 @@ const parentApplicationNote = (app) => {
   return '申请已提交。学校会在有更新时通知你。'
 }
 const parentNextAction = (app) => {
+  if (app.status==='withdrawn') return '如需报名，可重新提交申请。'
   if (isDeletedChild(app.studentId)) return '孩子档案已移除，相关操作已关闭。'
   if (applicationHasDeletedCourse(app)) return '相关课程已删除，当前仅可查看历史记录。'
   if (invoicePaidForApplication(app) && app.status !== 'enrolled') return '下一步：等待学校确认入班'
@@ -867,6 +873,7 @@ function mapRemoteApplication(app) {
     grade: normalizeGradeLabel(student.grade),
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
     status: app.status,
+    decidedAt: app.decided_at || null,
     notes: app.parent_notes || app.admin_notes || '申请已提交，等待学校审核。',
     adminNotes: app.admin_notes || '',
     paymentPreference: applicationPaymentPreference({ notes: app.parent_notes || app.admin_notes || '' }),
@@ -947,6 +954,10 @@ function mapRemoteTransportRequest(request) {
     student: student.full_name || 'Student',
     schoolName: request.school_name || '',
     destinationId: request.destination_id || '',
+    termId: request.term_id || '',
+    supersededAt: request.superseded_at || null,
+    replacesRequestId: request.replaces_request_id || null,
+    updatedAt: request.updated_at,
     semesterFee: request.semester_fee_cents == null ? null : request.semester_fee_cents / 100,
     monthlyFee: request.monthly_fee_cents == null ? null : request.monthly_fee_cents / 100,
     seatRequirement: request.seat_requirement || '',
@@ -1234,18 +1245,19 @@ function parentTodoCard(title, apps, action, emptyText) {
 
 function parentApplicationsPage() {
   const apps = parentApplications()
+  const transports = parentTransportRequests()
   const paymentOpen = apps.filter(canParentPay)
   const waiting = apps.filter((app) => ['submitted', 'under_review', 'accepted', 'waitlisted'].includes(app.status))
-  return `${head('APPLICATIONS', '我的申请', '每个孩子、每个课程申请都有独立状态和付款入口。', '<div class="admin-actions"><button class="button secondary" data-page="messages">联系学校</button><button class="button primary" data-page="courses">添加课程申请</button></div>')}
+  return `${head('APPLICATIONS', '我的申请', '集中查看课程、Camp 和接送申请的状态。', '<div class="admin-actions"><button class="button secondary" data-page="messages">联系学校</button><button class="button primary" data-page="courses">添加课程申请</button></div>')}
     <div class="stat-grid parent-stats">
-      ${stat('审', '当前申请', String(apps.length), '所有未撤回申请', 'gold')}
-      ${stat('◷', '等待学校处理', String(waiting.length), '审核 / 决定 / 开放付款', 'blue')}
+      ${stat('审', '当前申请', String(apps.filter(app=>app.status!=='withdrawn').length+transports.filter(request=>request.status!=='withdrawn').length), '课程 / Camp / 接送', 'gold')}
+      ${stat('◷', '等待学校处理', String(waiting.length+transports.filter(request=>request.status==='pending').length), '审核 / 决定 / 开放付款', 'blue')}
       ${stat('$', '需要付款', String(paymentOpen.length), '只在对应申请开放', paymentOpen.length ? 'rust' : 'green')}
     </div>
     <section class="card table-card">
-      <div class="section-title"><div><h2>申请列表</h2><p>每张卡对应一个孩子的一次申请，状态互不混淆</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
+      <div class="section-title"><div><h2>课程与 Camp 申请</h2><p>每张卡对应一个孩子的一次申请，状态互不混淆</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
       ${applicationCards(apps)}
-    </section>`
+    </section>${parentTransportRequestsPanel(transports)}`
 }
 
 function timeline(items) {
@@ -1280,6 +1292,7 @@ function applicationCards(apps) {
       ${progressTimeline(parentProgress(app))}
       <div class="application-card-actions">
         ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<span class="tiny">付款尚未开放。学校确认后会在这张申请卡里显示入口。</span>'}
+        <button class="button secondary" data-parent-withdraw="course:${app.id}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
       </div>
     </article>`
   }).join('')}</div>`
@@ -1290,7 +1303,7 @@ function childrenPage() {
     const appCount = parentApplications().filter((app) => app.studentId === student.id).length
     const transportCount = S.transportRequests.filter((request) => request.studentId === student.id).length
     return `<article class="child-card">
-      ${currentReviewTerm() ? `<div class="child-review-banner ${studentNeedsTermReview(student) ? 'needs-review' : ''}"><span class="status ${studentNeedsTermReview(student) ? 'pending' : 'paid'}">${studentNeedsTermReview(student) ? '待确认本学期资料' : '本学期资料已确认'}</span>${studentNeedsTermReview(student) ? canEditChild(student.id) ? `<button class="button secondary" data-child-edit="${student.id}">核对本学期资料</button>` : '<span class="muted">请有共同管理权限的家长核对资料。</span>' : ''}</div>` : ''}
+      <div class="child-review-banner ${currentReviewTerm() && studentNeedsTermReview(student) ? 'needs-review' : ''}">${currentReviewTerm() ? `<span class="status ${studentNeedsTermReview(student) ? 'pending' : 'paid'}">${studentNeedsTermReview(student) ? '待确认本学期资料' : '本学期资料已确认'}</span>` : ''}<button class="button secondary" data-child-edit="${student.id}">${canEditChild(student.id) ? studentNeedsTermReview(student) ? '核对本学期资料' : '编辑档案' : '查看档案'}</button></div>
       <div class="application-card-head"><div><p class="item-title">${escapeHtml(student.name)}</p><p class="item-meta">${escapeHtml(student.grade || '年级待填')} · ${escapeHtml(student.school || '学校待填')}</p>${S.studentComanagers[student.id]?.length ? `<p class="child-comanagers">共同管理：${S.studentComanagers[student.id].map(escapeHtml).join('、')}</p>` : ''}</div><div class="mini-avatar">${initials(student.name)}</div></div>
       <div class="child-detail-grid">
         <div class="child-allergy-detail"><small>过敏 / 注意事项</small><strong>${escapeHtml(student.allergies || '未填写')}</strong></div>
@@ -1299,8 +1312,8 @@ function childrenPage() {
         <div><small>课程申请</small><strong>${appCount} 个</strong></div>
         <div><small>接送申请</small><strong>${transportCount} 个</strong></div>
       </div>
-      <div class="application-card-actions">
-        ${permissionForChild(student.id) !== 'manage' ? `<span class="muted">${parentPermissionLabel(permissionForChild(student.id))}</span>` : ''}<button class="button secondary" data-child-edit="${student.id}">${canEditChild(student.id) ? '编辑档案' : '查看档案'}</button>
+      ${permissionForChild(student.id) !== 'manage' ? `<p class="muted">${parentPermissionLabel(permissionForChild(student.id))}</p>` : ''}
+      <div class="application-card-actions child-course-actions">
         ${canEditChild(student.id) ? `<button class="button primary" data-child-course="${student.id}">添加课程</button>` : ''}
         <button class="button secondary" data-child-transport="${student.id}">${canEditChild(student.id) ? '申请接送' : '查看接送'}</button>
       </div>
@@ -1919,7 +1932,7 @@ function adminChildTransportItem(request) {
     : request.status === 'approved'
       ? `<div class="admin-actions"><button class="button primary compact-action" data-transport-action="${request.id}:active">标记进行中</button></div>`
       : ''
-  return `<div class="admin-child-item"><div><b>${request.schoolName || '学校待填'}</b><span>${request.serviceType || '接送服务'} · ${request.scheduleNote || '无说明'} · <i class="status ${statusClass}">${transportStatusLabel(request.status)}</i> ${transportPaymentBadge(request)}</span></div>${actions}</div>`
+  return `<div class="admin-child-item"><div><b>${escapeHtml(request.schoolName || '学校待填')}</b><span>${transportRequestDescription(request)} · <i class="status ${statusClass}">${transportStatusLabel(request.status)}</i> ${transportPaymentBadge(request)}</span></div>${actions}</div>`
 }
 
 function uniqueInvoicesForChild(group) {
@@ -1931,22 +1944,17 @@ function uniqueInvoicesForChild(group) {
 
 function transportPage() {
   if (S.role === 'admin') return adminTransportPage()
-  const requests = S.transportRequests.filter((request) => S.students.some(student => student.id === request.studentId))
   const editableStudents = S.students.filter(student => canEditChild(student.id))
   const selectedTransportStudent = editableStudents.find((student) => student.id === S.transportStudentId) || editableStudents[0]
   const studentOptions = editableStudents.map((student) => `<option value="${student.id}" ${selectedTransportStudent?.id === student.id ? 'selected' : ''}>${student.name} · ${student.school || '学校待填'}</option>`).join('')
   const firstStudent = selectedTransportStudent
   const firstSchool = firstStudent?.school || ''
   const destinations = availableTransportDestinations()
-  const selectedDestination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,firstSchool)
-  const firstPrice = firstSchool ? transportPriceForSchool(firstSchool) : '请先补全孩子学校'
-  const duplicateTransport = firstStudent ? hasActiveTransportRequest(firstStudent.id) : false
-  const rows = requests.map((request) => {
-    const statusClass = request.status === 'approved' || request.status === 'active' ? 'paid' : 'pending'
-    return [request.student, request.schoolName, request.serviceType, request.scheduleNote || '无', `<span class="status ${statusClass}">${transportStatusLabel(request.status)}</span>`]
-  })
+  const existingRequest = currentTransportRequest(firstStudent?.id)
+  const selectedDestination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,firstSchool,existingRequest?.destinationId)
+  const firstPrice = selectedDestination ? destinationPriceLabel(selectedDestination) : firstSchool ? transportPriceForSchool(firstSchool) : '请先补全孩子学校'
   return `${head('TRANSPORT', '接送服务申请', '接送服务单独申请，学校确认后会联系你。')}
-    <section class="two-col">
+    <section class="transport-application-layout">
       <form class="card auth-form" id="transport-form">
         <div class="section-title"><div><h2>提交接送申请</h2><p>请选择孩子；学校会自动使用孩子资料里的学校。</p></div></div>
         <label>孩子<select class="field-input" id="transport-student" required>${studentOptions || '<option value="">请先添加孩子</option>'}</select></label>
@@ -1954,13 +1962,24 @@ function transportPage() {
         <label>接送目的地<select class="field-input" id="transport-destination"><option value="">使用孩子资料中的学校</option>${destinations.map((item) => `<option value="${escapeHtml(item.id)}" ${selectedDestination?.id === item.id ? 'selected' : ''}>${escapeHtml(item.school_name)}</option>`).join('')}</select></label>
         <div class="selected-program"><div class="transport-school-logo" id="transport-school-logo">${transportSchoolLogo(firstSchool)}</div><div><strong id="transport-school-summary">${escapeHtml(firstSchool || '学校待填')}</strong><span>默认使用孩子资料中的学校，也可选择上方接送目的地。</span></div></div>
         <div class="demo-payment"><b>$</b><div><strong>接送价格 · ${escapeHtml(termDisplayName())}</strong><span id="transport-price">${firstPrice}</span></div></div>
-        ${duplicateTransport ? '<div class="demo-payment"><b>!</b><div><strong>已有接送申请</strong><span>这个孩子已有待处理、已批准或进行中的接送申请，请勿重复提交。</span></div></div>' : ''}
-        <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项..."></textarea></label>
-        <fieldset class="seat-choices"><legend>安全座椅类型（三选一，必填）</legend>${[['carseat', 'carseat'], ['booster', 'booster'], ['no_need', 'no need']].map(([value, label]) => `<label><input type="radio" name="seat-requirement" value="${value}" required> ${label}</label>`).join('')}</fieldset>
-        <button class="button primary wide" type="submit" ${duplicateTransport || !firstStudent ? 'disabled' : ''}>${duplicateTransport ? '已提交申请' : '提交申请'}</button>
+        ${existingRequest && ['pending','approved','active'].includes(existingRequest.status) ? '<div class="demo-payment" id="transport-existing-notice"><b>!</b><div><strong>已有接送申请</strong><span>这个孩子本学期已有接送申请。如需修改，可重新提交并在弹窗中确认覆盖原申请。</span></div></div>' : ''}
+        <label>接送说明<textarea class="demo-textarea" id="transport-note" placeholder="Dismissal 方式、老师姓名、日期、特殊注意事项...">${escapeHtml(transportPersonalNote(existingRequest))}</textarea></label>
+        <fieldset class="seat-choices"><legend>安全座椅类型（三选一，必填）</legend>${[['carseat', 'carseat'], ['booster', 'booster'], ['no_need', 'no need']].map(([value, label]) => `<label><input type="radio" name="seat-requirement" value="${value}" ${existingRequest?.seatRequirement === value ? 'checked' : ''} required> ${label}</label>`).join('')}</fieldset>
+        <p class="transport-submit-feedback" id="transport-submit-feedback" role="status" aria-live="polite">${escapeHtml(S.transportFeedback)}</p>
+        <button class="button primary wide" type="submit" ${S.transportSubmitting || !firstStudent ? 'disabled' : ''}>${S.transportSubmitting ? '提交中…' : '提交申请'}</button>
       </form>
-      <section class="card table-card"><div class="section-title"><div><h2>我的接送申请</h2><p>${requests.length} 条记录</p></div></div>${rows.length ? table(rows, ['孩子', '学校', '类型', '说明', '状态']) : '<p class="muted">暂无接送申请。</p>'}</section>
     </section>`
+}
+
+function parentTransportRequests() {
+  return S.transportRequests.filter(request=>transportRequestInTerm(request,activeTerm()?.id) && S.students.some(student=>student.id===request.studentId))
+}
+function parentTransportRequestsPanel(requests=parentTransportRequests()) {
+  const rows=requests.map(request=>{
+    const statusClass=['approved','active'].includes(request.status) ? 'paid' : 'pending'
+    return [escapeHtml(request.student),escapeHtml(request.schoolName),transportRequestDescription(request),`<span class="status ${statusClass}">${transportStatusLabel(request.status)}</span>`,`<button class="button secondary" data-parent-withdraw="transport:${request.id}" ${request.status==='withdrawn' ? 'disabled' : ''}>${request.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>`]
+  })
+  return `<section class="card table-card" id="parent-transport-requests"><div class="section-title"><div><h2>我的接送申请</h2><p>${escapeHtml(termDisplayName())} · ${requests.length} 条记录</p></div><button class="text-button" data-page="transport">申请接送 ›</button></div>${rows.length ? table(rows,['孩子','学校','说明','状态','操作']) : '<p class="muted">暂无接送申请。</p>'}</section>`
 }
 
 function adminTransportPage() {
@@ -2004,17 +2023,28 @@ function adminTransportTable() {
       : request.status === 'approved'
         ? `<div class="admin-actions"><button class="button primary compact-action" data-transport-action="${request.id}:active">标记进行中</button></div>`
       : ''
-    return [request.parent, request.student, request.schoolName, request.serviceType, request.scheduleNote || '无', transportPaymentBadge(request), actions]
+    return [escapeHtml(request.parent), escapeHtml(request.student), escapeHtml(request.schoolName), transportRequestDescription(request), transportPaymentBadge(request), actions]
   })
-  return rows.length ? table(rows, ['家长', '孩子', '学校', '类型', '说明', '付款', '操作']) : '<p class="muted">暂无接送申请。</p>'
+  return rows.length ? table(rows, ['家长', '孩子', '学校', '说明', '付款', '操作']) : '<p class="muted">暂无接送申请。</p>'
 }
 
 function transportStatusLabel(status) {
-  return ({ pending: '待审批', approved: '已批准', declined: '已拒绝', active: '进行中', completed: '已完成' })[status] || status
+  return ({ pending: '待审批', approved: '已批准', declined: '已拒绝', active: '进行中', completed: '已完成', withdrawn:'已撤回' })[status] || status
 }
 
-function hasActiveTransportRequest(studentId) {
-  return S.transportRequests.some((request) => request.studentId === studentId && ['pending', 'approved', 'active'].includes(request.status))
+function transportRequestInTerm(request,termId) {
+  return !request.supersededAt && Boolean(termId) && (request.termId || S.transportDestinations.find(item => item.id === request.destinationId)?.term_id) === termId
+}
+function currentTransportRequest(studentId) {
+  return S.transportRequests.find(request => request.studentId === studentId && transportRequestInTerm(request,activeTerm()?.id))
+}
+function transportPersonalNote(request) {
+  return (request?.scheduleNote || '').split('\n').filter(line=>!/^\s*(价格|儿童座椅|安全座椅)[:：]/.test(line)).join('\n').trim()
+}
+function transportRequestDescription(request) {
+  const price=transportPricing(request)
+  const seat=({carseat:'Carseat',booster:'Booster',no_need:'No need'})[request.seatRequirement]
+  return [`价格：${usd(price.semester)} / 学期${price.monthly == null ? '' : `；${usd(price.monthly)} / 月`}`,seat ? `安全座椅：${seat}` : '',transportPersonalNote(request)].filter(Boolean).map(escapeHtml).join('<br>') || '无'
 }
 
 function applicationAdminTable() {
@@ -2622,6 +2652,7 @@ function bind() {
   $('#transport-destination')?.addEventListener('change', updateTransportPrice)
   $('#transport-student')?.addEventListener('change', (event) => {
     S.transportStudentId = event.target.value
+    S.transportFeedback = ''
     render()
   })
   updateTransportPrice()
@@ -2641,6 +2672,7 @@ function bind() {
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
+  $$('[data-parent-withdraw]').forEach(button => button.onclick = () => openParentWithdrawal(button.dataset.parentWithdraw))
   $$('[data-save-admin-note]').forEach((button) => button.onclick = () => saveAdminNote(button.dataset.saveAdminNote))
   $$('[data-invoice-confirm]').forEach((button) => button.onclick = () => {
     const invoice = S.invoices.find((item) => item.id === button.dataset.invoiceConfirm)
@@ -3464,18 +3496,53 @@ async function handleTeacherSubmit(event) {
   }
 }
 
+function confirmTransportReplacement(existing,student,payload) {
+  return new Promise(resolve=>{
+    const previousFocus=document.activeElement
+    document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="transport-replace-layer"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="transport-replace-heading" aria-describedby="transport-replace-description"><div class="modal-head"><h2 id="transport-replace-heading">是否覆盖原接送申请？</h2></div><div class="modal-content"><p id="transport-replace-description">${escapeHtml(student.name)} 在${escapeHtml(termDisplayName())}已有一份接送申请。每个孩子每学期只能保留一份当前申请。</p><p>原申请：<strong>${escapeHtml(existing.schoolName)}</strong> · ${escapeHtml(transportStatusLabel(existing.status))}</p><p>本次申请：<strong>${escapeHtml(payload.schoolName)}</strong> · 安全座椅：${escapeHtml(({carseat:'Carseat',booster:'Booster',no_need:'No need'})[payload.seatRequirement])}</p><p>覆盖后将重新等待学校审批，原申请记录保留。已有账单和付款不会自动更改。</p></div><div class="modal-actions"><button class="button secondary" type="button" id="transport-keep-existing">保留原申请</button><button class="button primary" type="button" id="transport-replace-confirm">覆盖并重新提交</button></div></div></div>`)
+    const layer=$('#transport-replace-layer')
+    const close=accepted=>{layer.remove();if(previousFocus?.isConnected)previousFocus.focus();resolve(accepted)}
+    $('#transport-keep-existing').onclick=()=>close(false)
+    $('#transport-replace-confirm').onclick=()=>close(true)
+    layer.addEventListener('keydown',event=>{
+      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close(false)}
+      if(event.key==='Tab'){event.preventDefault();const buttons=Array.from(layer.querySelectorAll('button'));buttons[(buttons.indexOf(document.activeElement)+1)%buttons.length].focus()}
+    })
+    $('#transport-keep-existing').focus()
+  })
+}
+
+function showTransportSubmitSuccess(student,payload,replaced) {
+  const previousFocus=document.activeElement
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="transport-success-layer"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="transport-success-heading" aria-describedby="transport-success-description"><div class="modal-head"><h2 id="transport-success-heading">${replaced ? '接送申请已覆盖' : '接送申请提交成功'}</h2></div><div class="modal-content"><p>${escapeHtml(student.name)} · ${escapeHtml(payload.schoolName)}</p><p id="transport-success-description">${replaced ? '原申请已覆盖，等待学校重新审批。' : '申请已提交，等待学校审批。'}可前往“申请”页面查看状态。</p></div><div class="modal-actions"><button class="button primary" type="button" id="transport-success-close">知道了</button></div></div></div>`)
+  const layer=$('#transport-success-layer'),button=$('#transport-success-close')
+  const close=()=>{layer.remove();if(previousFocus?.isConnected)previousFocus.focus()}
+  button.onclick=close
+  layer.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close()}
+    if(event.key==='Tab'){event.preventDefault();button.focus()}
+  })
+  button.focus()
+}
+
 async function handleTransportSubmit(event) {
   event.preventDefault()
+  if (S.transportSubmitting || $('#transport-success-layer') || $('#transport-replace-layer')) return
   if (!requireParentProfileForAction()) return
+  const form=event.currentTarget
+  const submit=form.querySelector('button[type="submit"]')
   const studentId = $('#transport-student')?.value
   const student = S.students.find((item) => item.id === studentId)
+  S.transportSubmitting=true
+  if(submit){submit.disabled=true;submit.textContent='提交中…'}
+  const feedback=message=>{S.transportFeedback=message;const field=$('#transport-submit-feedback');if(field)field.textContent=message}
+  feedback('正在提交，请稍候…')
   try {
     if (!student) throw new Error('请先选择孩子')
     if (!canEditChild(student.id)) throw new Error('当前权限不允许提交接送申请')
-    if (studentNeedsTermReview(student)) return openStudentTermReview(student)
+    if (studentNeedsTermReview(student)) {feedback('请先核对本学期资料。');return openStudentTermReview(student)}
     const destination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,student.school,$('#transport-destination')?.value)
     if (!destination) throw new Error('当前学期未设置该学校的接送价格，请选择已配置的目的地或联系学校')
-    if (hasActiveTransportRequest(studentId)) throw new Error('这个孩子已有接送申请，不能重复提交')
     const payload = {
       studentId,
       schoolName: destination?.school_name || student.school,
@@ -3486,19 +3553,31 @@ async function handleTransportSubmit(event) {
       seatRequirement: $('[name="seat-requirement"]:checked')?.value,
       scheduleNote: $('#transport-note')?.value.trim()
     }
-    if (!payload.seatRequirement) throw new Error('请选择儿童座椅要求')
-    const price = destination ? destinationPriceLabel(destination) : transportPriceForSchool(payload.schoolName)
-    payload.scheduleNote = [`价格：${price}`, `儿童座椅：${({ carseat: 'Carseat', booster: 'Booster', no_need: 'No need' })[payload.seatRequirement]}`, payload.scheduleNote].filter(Boolean).join('\n')
-
+    if (!payload.seatRequirement) throw new Error('请选择安全座椅类型')
+    let replaced=false
     if (isProductionConnected) {
-      await saveTransportRequest(payload)
-      await refreshRemoteData()
+      let result=await saveTransportRequest(payload)
+      while(result.requires_confirmation) {
+        if(!await confirmTransportReplacement(result.existing,student,payload)){feedback('已保留原接送申请。');return}
+        result=await saveTransportRequest({...payload,replaceId:result.existing.id,replaceUpdatedAt:result.existing.updatedAt})
+      }
+      replaced=result.replaced
+      feedback(replaced ? '接送申请已覆盖，等待学校重新审批。' : '接送申请已提交，等待学校审批。')
+      try {await refreshRemoteData()} catch {toast('申请已保存，列表暂时无法刷新，请稍后刷新查看')}
     } else {
+      const existing=currentTransportRequest(studentId)
+      if(existing) {
+        if(!await confirmTransportReplacement(existing,student,payload)){feedback('已保留原接送申请。');return}
+        existing.supersededAt=new Date().toISOString()
+        replaced=true
+      }
       S.transportRequests.unshift({
         id: `tr-${Math.floor(Math.random() * 9000 + 1000)}`,
         parentId: S.user?.id,
         parent: activeParentName(),
         studentId,
+        termId: activeTerm()?.id,
+        replacesRequestId: existing?.id || null,
         student: student.name,
         schoolName: payload.schoolName,
         destinationId: payload.destinationId,
@@ -3511,10 +3590,14 @@ async function handleTransportSubmit(event) {
         adminNotes: '',
         createdAt: '刚刚'
       })
+      feedback(replaced ? '接送申请已覆盖，等待学校重新审批。' : '接送申请已提交，等待学校审批。')
     }
+    S.transportStudentId=studentId
+    S.transportSubmitting=false
     render()
-    toast('接送申请已提交')
+    showTransportSubmitSuccess(student,payload,replaced)
   } catch (error) {
+    feedback(error.message || '接送申请提交失败，请重试。')
     if(error.message?.includes('接送价格已更新')) {
       const draft={destination:$('#transport-destination')?.value,note:$('#transport-note')?.value,seat:$('[name="seat-requirement"]:checked')?.value}
       try {
@@ -3526,6 +3609,10 @@ async function handleTransportSubmit(event) {
       } catch {}
     }
     toast(error.message || '接送申请提交失败')
+  } finally {
+    S.transportSubmitting=false
+    const currentSubmit=$('#transport-form button[type="submit"]')
+    if(currentSubmit){currentSubmit.disabled=!$('#transport-student')?.value;currentSubmit.textContent='提交申请'}
   }
 }
 
@@ -3814,7 +3901,7 @@ async function handleStudentSubmit(event) {
 }
 
 const availableTransportDestinations = () => S.transportDestinations.filter((item) => item.term_id === activeTerm()?.id)
-const destinationPriceLabel = (item) => `$${(item.semester_fee_cents / 100).toFixed(2)} Full Semester${item.monthly_fee_cents == null ? ' · 不提供月付' : ` / $${(item.monthly_fee_cents / 100).toFixed(2)} per Month`}`
+const destinationPriceLabel = (item) => `$${(item.semester_fee_cents / 100).toFixed(2)} Full Semester${item.monthly_fee_cents == null ? '' : ` / $${(item.monthly_fee_cents / 100).toFixed(2)} per Month`}`
 
 function copyableDestinationsForTerm(termId) {
   const termIds = copyableTermIds(availableTerms(), termId)
@@ -4260,6 +4347,49 @@ function modalBind(course) {
         toast(error.message || '申请提交失败')
       }
     }
+  }
+}
+
+function openParentWithdrawal(payload) {
+  if($('#parent-withdraw-layer')) return
+  const [kind,id]=payload.split(':')
+  const request=(kind==='course' ? S.applications : S.transportRequests).find(item=>item.id===id)
+  if(!request || request.status==='withdrawn') return
+  const editable=canEditChild(request.studentId)
+  const reviewOpen=kind==='course' ? ['submitted','under_review'].includes(request.status) && !request.decidedAt : request.status==='pending' && !request.supersededAt
+  const coursesText=kind==='course' ? request.courseIds.map(courseId=>courseDisplayTitle(courseById(courseId))).filter(Boolean).join('、') : request.schoolName
+  const previousFocus=document.activeElement
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="parent-withdraw-layer"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="parent-withdraw-heading"><div class="modal-head"><h2 id="parent-withdraw-heading">${editable && reviewOpen ? '确认撤回申请？' : '请联系学校撤回'}</h2></div><div class="modal-content"><p>${escapeHtml(request.student)} · ${escapeHtml(coursesText)}</p><p id="parent-withdraw-description">${!editable ? '只有有共同管理权限的家长可以自行撤回，请联系档案建立者或学校。' : reviewOpen ? kind==='course' ? '将撤回本次申请中的全部课程。历史记录会保留，如有需要可重新提交。' : '将撤回此接送申请。历史记录会保留，如有需要可重新提交。' : '学校已完成审核，请联系学校撤回申请。'}</p><p id="parent-withdraw-error" role="alert"></p></div><div class="modal-actions"><button class="button secondary" type="button" id="parent-withdraw-cancel">${editable && reviewOpen ? '取消' : '关闭'}</button><button class="button primary" type="button" id="parent-withdraw-submit">${editable && reviewOpen ? '确认撤回' : '联系学校'}</button></div></div></div>`)
+  const layer=$('#parent-withdraw-layer'),cancel=$('#parent-withdraw-cancel'),submit=$('#parent-withdraw-submit')
+  let busy=false,contactSchool=!editable || !reviewOpen
+  const close=()=>{if(!busy){layer.remove();if(previousFocus?.isConnected)previousFocus.focus()}}
+  cancel.onclick=close
+  layer.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close()}
+    if(event.key==='Tab'){event.preventDefault();(document.activeElement===cancel && !submit.disabled ? submit : cancel).focus()}
+  })
+  cancel.focus()
+  submit.onclick=async()=>{
+    if(busy) return
+    if(contactSchool){close();S.page='messages';render();return}
+    busy=true;cancel.disabled=true;submit.disabled=true;submit.textContent='撤回中…'
+    try {
+      const result=isProductionConnected ? await withdrawParentRequest(kind,id) : {withdrawn:true}
+      if(!result.withdrawn){
+        contactSchool=true
+        $('#parent-withdraw-heading').textContent='请联系学校撤回'
+        $('#parent-withdraw-description').textContent=result.message || '学校已完成审核，请联系学校撤回申请。'
+        submit.textContent='联系学校';cancel.textContent='关闭'
+        return
+      }
+      request.status='withdrawn'
+      if(kind==='course') request.paymentOpen=false
+      if(isProductionConnected) {try{await refreshRemoteData()}catch{toast('申请已撤回，请刷新查看最新状态')}}
+      layer.remove();render();toast('申请已撤回，历史记录已保留')
+    } catch(error) {
+      $('#parent-withdraw-error').textContent=error.message || '撤回失败，请重试'
+      submit.textContent='重试撤回'
+    } finally {busy=false;cancel.disabled=false;submit.disabled=false}
   }
 }
 

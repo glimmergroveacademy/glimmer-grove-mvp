@@ -135,9 +135,15 @@
 .child-review-banner .button { white-space: normal; }
 .child-comanagers { color: var(--green); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; margin: 8px 0 0; }
 .child-card-footer { display: flex; justify-content: flex-end; margin-top: auto; padding-top: 18px; }
+.child-card .child-course-actions { justify-content: flex-end; gap: 12px; }
 .child-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .child-detail-grid > div { min-width: 0; overflow-wrap: anywhere; }
 .child-detail-grid > .child-allergy-detail { grid-column: 1 / -1; }
+.transport-submit-feedback { color: var(--green); background: #e7f0e9; padding: 12px; border-radius: 10px; font-weight: 600; }
+.transport-submit-feedback:empty { display: none; }
+.transport-application-layout { display: block; width: 100%; }
+.transport-application-layout #transport-form { width: 100%; margin: 0; }
+#parent-transport-requests { margin-top: 20px; }
 .child-delete-warning { color: #922e20; background: #fff2ed; border-left: 4px solid #b34d3b; padding: 12px; line-height: 1.7; }
 .homework-attachments { display: flex; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .homework-attachments button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }

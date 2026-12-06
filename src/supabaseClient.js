@@ -36,7 +36,7 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false }),
     supabase.from('payments').select('*, invoices(id, application_id, parent_id, students(full_name))').order('received_at', { ascending: false }),
     supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false }),
-    supabase.from('transport_requests').select('*, parent:profiles!transport_requests_parent_id_fkey(id, full_name, phone), students(*)').order('created_at', { ascending: false }),
+    supabase.from('transport_requests').select('*, parent:profiles!transport_requests_parent_id_fkey(id, full_name, phone), students(*)').is('superseded_at',null).order('created_at', { ascending: false }),
     supabase.from('portal_messages').select('*, parent:profiles!portal_messages_parent_id_fkey(id, full_name, email), sender:profiles!portal_messages_sender_id_fkey(id, full_name, email, role)').order('created_at'),
     supabase.from('course_messages').select('*, courses(id, title, category, teacher_id), sender:profiles!course_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
@@ -160,28 +160,16 @@ export async function saveTransportDestination(destination) {
   return data
 }
 
-export async function saveTransportRequest({ studentId, schoolName, serviceType, scheduleNote = '', seatRequirement, destinationId,semesterFeeCents,monthlyFeeCents }) {
+export async function saveTransportRequest({ studentId, scheduleNote = '', seatRequirement, destinationId,semesterFeeCents,monthlyFeeCents,replaceId=null,replaceUpdatedAt=null }) {
   if(!destinationId || !Number.isInteger(semesterFeeCents) || semesterFeeCents<0) throw new Error('请重新选择当前学期的接送学校并确认价格')
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
-  const { data: child, error: childError } = await supabase.from('students').select('parent_id').eq('id', studentId).single()
-  if (childError || !child) throw new Error('无法读取孩子资料')
-  const { data, error } = await supabase
-    .from('transport_requests')
-    .insert({
-      parent_id: child.parent_id,
-      student_id: studentId,
-      school_name: schoolName,
-      service_type: serviceType,
-      destination_id: destinationId || null,
-      semester_fee_cents:semesterFeeCents,
-      monthly_fee_cents:monthlyFeeCents ?? null,
-      seat_requirement: seatRequirement,
-      schedule_note: scheduleNote
-    })
-    .select('id, status')
-    .single()
+  const { data, error } = await supabase.rpc('submit_transport_request',{
+    p_student_id:studentId,p_destination_id:destinationId,p_seat_requirement:seatRequirement,
+    p_schedule_note:scheduleNote,p_semester_fee_cents:semesterFeeCents,p_monthly_fee_cents:monthlyFeeCents ?? null,
+    p_replace_id:replaceId,p_replace_updated_at:replaceUpdatedAt
+  })
   if (error) throw error
   return data
 }
@@ -383,6 +371,13 @@ export async function confirmCourseDeletion(summary, title) {
     p_enrolled_count: summary.enrolledCount, p_applicant_count: summary.applicantCount
   })
   if (error) throw error
+  return data
+}
+
+export async function withdrawParentRequest(kind,requestId) {
+  if(!['course','transport'].includes(kind)) throw new Error('申请类型不正确')
+  const {data,error}=await (await getSupabase()).rpc(kind==='course' ? 'withdraw_parent_application' : 'withdraw_parent_transport_request',{p_request_id:requestId})
+  if(error) throw error
   return data
 }
 
