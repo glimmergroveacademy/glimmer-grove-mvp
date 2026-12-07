@@ -25,7 +25,8 @@ export async function sharedInvoiceAccess(db, invoiceId, userId) {
 export function invoiceAmountDue(invoice, userId, applicationStatus, verifiedAccess = false) {
   if (!invoice || (invoice.parent_id !== userId && !verifiedAccess)) throw new Error('Invoice unavailable')
   if (!['unpaid', 'partial'].includes(invoice.status)) throw new Error('Invoice is not payable')
-  if (invoice.application_id && !['payment_open', 'invoiced', 'paid', 'enrolled'].includes(applicationStatus)) throw new Error('Payment is not open')
+  const historicBalance=verifiedAccess && applicationStatus==='withdrawn' && (invoice.generation_key || invoice.applications?.dropped_at)
+  if (invoice.application_id && !['payment_open', 'invoiced', 'paid', 'enrolled'].includes(applicationStatus) && !historicBalance) throw new Error('Payment is not open')
   const amount = invoice.total_cents - invoice.paid_cents
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invoice has no amount due')
   return amount
@@ -33,8 +34,15 @@ export function invoiceAmountDue(invoice, userId, applicationStatus, verifiedAcc
 
 export async function assertInvoiceCoursesActive(db, invoice) {
   const courses = []
-  if (invoice.application_id) {
-    const { data, error } = await db.from('application_course_choices').select('courses(deleted_at,status)').eq('application_id', invoice.application_id)
+  const applicationIds=new Set([invoice.application_id].filter(Boolean))
+  if(invoice.generation_key) {
+    const {data,error}=await db.from('invoice_items').select('application_id').eq('invoice_id',invoice.id)
+    if(error) throw new Error('暂时无法核验合并账单项目，请稍后重试')
+    for(const item of data || []) if(item.application_id) applicationIds.add(item.application_id)
+  }
+  if (applicationIds.size) {
+    const query=db.from('application_course_choices').select('courses(deleted_at,status)')
+    const { data, error } = await (invoice.generation_key ? query.in('application_id',[...applicationIds]) : query.eq('application_id',invoice.application_id))
     if (error) throw new Error('暂时无法核验课程状态，请稍后重试')
     courses.push(...(data || []).map((choice) => choice.courses))
   }

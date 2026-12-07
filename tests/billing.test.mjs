@@ -13,6 +13,15 @@ test('Payment server rejects deleted course invoices and fails closed on lookup 
 test('Checkout uses the remaining invoice balance', () => {
   assert.equal(invoiceAmountDue(invoice, 'parent-1', 'enrolled'), 30000)
 })
+
+test('Combined checkout validates every linked course, including non-primary applications',async()=>{
+  let ids
+  const db={from:table=>({select:()=>table==='invoice_items' ? {eq:async()=>({data:[{application_id:'app-2'}]})} : {in:async(_,values)=>{ids=values;return {data:[{courses:{status:'open'}},{courses:{status:'deleted'}}]}}}})}
+  await assert.rejects(assertInvoiceCoursesActive(db,{...invoice,id:'bill',generation_key:'key'}),/付款操作已关闭/)
+  assert.deepEqual(ids,['app-1','app-2'])
+  assert.equal(invoiceAmountDue({...invoice,generation_key:'key'},'parent-1','withdrawn',true),30000,'authorized family may settle the unchanged historical balance')
+  assert.throws(()=>invoiceAmountDue({...invoice,generation_key:'key'},'parent-2','withdrawn'),/unavailable/)
+})
 test('Another family cannot pay or inspect an invoice', () => {
   assert.throws(() => invoiceAmountDue(invoice, 'parent-2', 'enrolled'), /unavailable/)
 })

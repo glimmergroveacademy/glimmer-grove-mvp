@@ -6,6 +6,8 @@ import { createCourseComparator, compareCourseGrades } from './src/courseSorting
 import { transportPricing, transportCharge, resolveTransportDestination } from './src/transportPricing.js'
 import { transportWaitlistPositions, compareTransportRequests, transportRequestLabel } from './src/transportQueue.js'
 import { childApplicationPage } from './src/childApplicationList.js'
+import { invoiceAmountCents,combinedInvoiceTotal,demoCombinedInvoiceDraft } from './src/combinedInvoices.js'
+import { invoicePaper } from './src/invoiceTemplate.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
@@ -44,7 +46,6 @@ import {
   signUpParent,
   confirmManualPaymentForApplication,
   finalizeEnrollmentForApplication,
-  openPaymentForApplication,
   saveTransportRequest,
   saveTransportDestination,
   sendCourseMessage,
@@ -52,6 +53,9 @@ import {
   submitParentApplication,
   updateTransportRequestStatus,
   cancelTransportSeat,
+  dropCourseApplication,
+  previewCombinedInvoice,
+  generateCombinedInvoice,
   updateApplicationAdminNotes,
   updateApplicationStatus,
   withdrawParentRequest,
@@ -86,6 +90,7 @@ const S = {
   adminChildPage: 0,
   adminShowDeletedStudents: false,
   transportSchoolFilter: '',
+  combinedInvoicePreview: null,
   applicationStudentId: '',
   courseStudentFilter: '',
   catalogFilters: {
@@ -336,7 +341,11 @@ const normalizeGradeLabel = (grade) => ({
   五年级: 'Grade 5'
 })[grade] || grade || ''
 const applicationPaymentPreference = (app) => app.paymentPreference || app.notes?.match(/付款偏好[:：]\s*([^\n]+)/)?.[1]?.trim() || ''
-const inferredPaymentPlan = (app) => app.paymentPlan || (S.invoices.find((invoice) => invoice.applicationId === app.id)?.item?.toLowerCase().includes('monthly') ? 'monthly' : '')
+const inferredPaymentPlan = (app) => {
+  const invoice=S.invoices.find(item=>item.status!=='void' && (item.applicationId===app.id || item.applicationIds?.includes(app.id)))
+  const tuition=invoice?.items?.find(item=>item.applicationId===app.id && item.source?.component==='tuition')
+  return tuition ? (tuition.billingPeriod==='整学期' ? 'semester' : 'monthly') : app.paymentPlan || (invoice?.item?.toLowerCase().includes('monthly') ? 'monthly' : '')
+}
 const paymentPlanLabel = (app) => inferredPaymentPlan(app) === 'monthly' ? '月付' : inferredPaymentPlan(app) === 'semester' ? '整学期' : ''
 const courseEligibleGrades = (course = {}) => [...new Set((course.eligibleGrades || []).map(normalizeGradeLabel).filter(Boolean))]
 const courseFitsStudent = (course, student) => !courseEligibleGrades(course).length || courseEligibleGrades(course).includes(normalizeGradeLabel(student?.grade))
@@ -358,12 +367,13 @@ const termBillingMonths = (termId) => {
 }
 const applicationBillingMonths = (app) => Number(app?.billingMonths || termBillingMonths(app?.termId) || 4.5)
 const applicationAllowsMonthly = (app) => app.courseIds.some((courseId) => courseAllowsMonthly(courseById(courseId))) || transportPricing(activeTransportForStudent(app.studentId) || {}).monthly != null
-const invoiceForApplication = (app) => S.invoices.find((invoice) => invoice.applicationId === app?.id || invoice.applicationIds?.includes(app?.id))
+const invoiceForApplication = (app) => S.invoices.find((invoice) => invoice.status!=='void' && (invoice.applicationId === app?.id || invoice.applicationIds?.includes(app?.id)))
+const invoiceDisplayNumber = invoice => invoice?.number || invoice?.id || ''
 const invoicePaidForApplication = (app) => {
   const invoice = invoiceForApplication(app)
   return Boolean(invoice && (invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0)))
 }
-const invoicePeriodLabel = (invoice) => invoice?.periodLabel || (invoice?.item?.includes('First month') ? '首月混合账单' : invoice?.item?.includes('Full semester') ? '整学期账单' : '账单')
+const invoicePeriodLabel = (invoice) => invoice?.periodLabel || invoice?.snapshot?.term?.name || (invoice?.item?.includes('First month') ? '首月混合账单' : invoice?.item?.includes('Full semester') ? '整学期账单' : '账单')
 const invoiceLineItems = (invoice) => invoice?.items?.length ? invoice.items : [{ description: invoice?.item || '账单总额', amount: invoice?.total || 0 }]
 const transportInvoiceForRequest = (request) => {
   if (!request) return null
@@ -468,7 +478,7 @@ const adminMonthlyTuitionRows = () => S.applications
   })
   .filter((row) => row[3] !== usd(0))
 const appReadyForBilling = (app) => ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app) && !app.courseIds.some((id) => courseIsDeleted(courseById(id)))
-const transportReadyForBilling = (request) => ['pending', 'approved', 'active'].includes(request.status) && !transportInvoiceForRequest(request)
+const transportReadyForBilling = (request) => !request.supersededAt && !isDeletedChild(request.studentId) && ['approved', 'active'].includes(request.status) && !transportInvoiceForRequest(request)
 const preferredBillingPlan = (app) => applicationPaymentPreference(app) === '按月支付' && applicationAllowsMonthly(app) ? 'monthly' : 'semester'
 const appInvoiceItems = (app, plan = preferredBillingPlan(app)) => {
   const months = applicationBillingMonths(app)
@@ -488,17 +498,18 @@ const appInvoiceItems = (app, plan = preferredBillingPlan(app)) => {
 const transportInvoiceItem = (request, plan) => ({ description: `${request.student} 校车服务 ${plan === 'monthly' && transportPricing(request).monthly != null ? '月度校车费' : '学期校车费'}`, amount: transportCharge(request, plan) })
 const combinedBillingGroups = () => {
   const groups = new Map()
+  const ensure=(item)=>{
+    const termId=item.termId || S.transportDestinations.find(destination=>destination.id===item.destinationId)?.term_id
+    if(!item.studentId || !termId) return null
+    const key=`${item.studentId}:${termId}`
+    if(!groups.has(key)) groups.set(key,{key,parentId:item.parentId,parent:item.parent,studentId:item.studentId,student:item.student,termId,plan:'preferred',apps:[],transports:[]})
+    return groups.get(key)
+  }
   S.applications.filter(appReadyForBilling).forEach((app) => {
-    const plan = preferredBillingPlan(app)
-    const key = `${app.parentId || app.parent}:${app.studentId}:${plan}`
-    if (!groups.has(key)) groups.set(key, { key, parentId: app.parentId, parent: app.parent, studentId: app.studentId, student: app.student, plan, apps: [], transports: [] })
-    groups.get(key).apps.push(app)
+    if(!app.supersededAt && !app.droppedAt && !isDeletedChild(app.studentId)) ensure(app)?.apps.push(app)
   })
   S.transportRequests.filter(transportReadyForBilling).forEach((request) => {
-    const plan = transportPricing(request).monthly != null ? 'monthly' : 'semester'
-    const key = `${request.parentId || request.parent}:${request.studentId}:${plan}`
-    if (!groups.has(key)) groups.set(key, { key, parentId: request.parentId, parent: request.parent, studentId: request.studentId, student: request.student, plan, apps: [], transports: [] })
-    groups.get(key).transports.push(request)
+    ensure(request)?.transports.push(request)
   })
   return [...groups.values()].filter((group) => group.apps.length || group.transports.length)
 }
@@ -516,7 +527,8 @@ const billingReminderCard = () => {
   </section>`
 }
 const appLabel = (status) => applicationLabels[status] || [status, 'pending']
-const parentAppLabel = (status) => {
+const parentAppLabel = (status,droppedAt=null) => {
+  if(droppedAt) return ['已退课','pending']
   if (status === 'withdrawn') return ['已撤回','pending']
   if (['paid', 'enrolled'].includes(status)) return ['付款已完成', 'paid']
   if (['payment_open', 'invoiced'].includes(status)) return ['付款已开放', 'paid']
@@ -530,15 +542,18 @@ const adminAppLabel = (status) => {
   return [statusLabel(status),['accepted','payment_open','paid','enrolled'].includes(status) ? 'paid' : 'pending']
 }
 const adminStatusLabel = (app) => {
+  if(app.droppedAt) return ['已退课','pending']
   const [label, labelClass] = adminAppLabel(app.status)
   const plan = ['payment_open', 'invoiced', 'paid'].includes(app.status) ? paymentPlanLabel(app) : ''
   return [`${label}${plan ? `(${plan})` : ''}`, labelClass]
 }
-const canParentPay = (app) => !isDeletedChild(app.studentId) && !applicationHasDeletedCourse(app) && ['payment_open', 'invoiced'].includes(app.status)
+const canParentPay = (app) => !isDeletedChild(app.studentId) && !applicationHasDeletedCourse(app) && ['payment_open', 'invoiced'].includes(app.status) && !invoicePaidForApplication(app)
 const parentSchoolStatus = (app) => {
-  return parentAppLabel(app.status)[0]
+  if(app.status!=='withdrawn' && invoicePaidForApplication(app)) return '付款已完成'
+  return parentAppLabel(app.status,app.droppedAt)[0]
 }
 const parentApplicationNote = (app) => {
+  if(app.droppedAt) return '学校已办理退课，原申请、报名和账单历史已保留。'
   if (app.status==='withdrawn') return '此申请已撤回，历史记录已保留。'
   if (isDeletedChild(app.studentId)) return '孩子档案已移除，此申请仅供查看历史记录。'
   if (applicationHasDeletedCourse(app)) return '相关课程已标记为已删除，此申请仅供查看历史记录。'
@@ -553,6 +568,7 @@ const parentApplicationNote = (app) => {
   return '申请已提交。学校会在有更新时通知你。'
 }
 const parentNextAction = (app) => {
+  if(app.droppedAt) return '已退课；如需再次报名，可重新提交申请。'
   if (app.status==='withdrawn') return '如需报名，可重新提交申请。'
   if (isDeletedChild(app.studentId)) return '孩子档案已移除，相关操作已关闭。'
   if (applicationHasDeletedCourse(app)) return '相关课程已删除，当前仅可查看历史记录。'
@@ -574,7 +590,7 @@ const activeApplicationForStudentTerm = (studentId, termId = activeTerm()?.id, c
   && !['withdrawn', 'declined', 'enrolled'].includes(app.status)
 ))
 const parentProgress = (app) => {
-  const status = app?.status
+  const status = app?.status!=='withdrawn' && invoicePaidForApplication(app) ? 'paid' : app?.status
   const order = ['submitted', 'accepted', 'payment_open', 'paid']
   const normalized = status === 'enrolled' ? 'paid' : status === 'invoiced' ? 'payment_open' : status
   const reviewStatuses = ['submitted', 'under_review']
@@ -894,6 +910,8 @@ function mapRemoteApplication(app) {
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
     status: app.status,
     decidedAt: app.decided_at || null,
+    droppedAt: app.dropped_at || null,
+    includeBookFee: choices[0]?.include_book_fee !== false,
     supersededAt: app.superseded_at || null,
     replacesApplicationId: app.replaces_application_id || null,
     notes: app.parent_notes || app.admin_notes || '申请已提交，等待学校审核。',
@@ -908,8 +926,17 @@ function mapRemoteApplication(app) {
 function mapRemoteInvoice(invoice) {
   return {
     id: invoice.id,
+    number: invoice.invoice_number || '',
+    issuedOn: invoice.issued_on || invoice.created_at?.slice(0,10) || '',
+    termId: invoice.term_id,
+    snapshot: invoice.billing_snapshot || {},
+    billingNotes: invoice.billing_notes || '',
+    parentEmail: invoice.parent?.email || '',
+    parentPhone: invoice.parent?.phone || '',
+    studentGrade: invoice.students?.grade || '',
     applicationId: invoice.application_id,
-    transportRequestIds: invoice.transport_request_id ? [invoice.transport_request_id] : [],
+    applicationIds: [...new Set([invoice.application_id,...(invoice.invoice_items || []).map(item=>item.application_id)].filter(Boolean))],
+    transportRequestIds: [...new Set([invoice.transport_request_id,...(invoice.invoice_items || []).map(item=>item.transport_request_id)].filter(Boolean))],
     enrollmentId: invoice.enrollment_id,
     parentId: invoice.parent_id,
     studentId: invoice.student_id,
@@ -920,7 +947,11 @@ function mapRemoteInvoice(invoice) {
     item: invoice.label,
     items: (invoice.invoice_items || []).map((item) => ({
       description: item.description,
-      amount: (item.amount_cents || 0) / 100
+      amount: (item.amount_cents || 0) / 100,
+      billingPeriod: item.billing_period || '',
+      applicationId: item.application_id || '',
+      transportRequestId: item.transport_request_id || '',
+      source: item.source_snapshot || {}
     })),
     method: invoice.payment_provider || payLabel(),
     total: (invoice.total_cents || 0) / 100,
@@ -939,6 +970,7 @@ function mapRemoteEnrollment(enrollment) {
     id: enrollment.id,
     studentId: enrollment.student_id,
     status: enrollment.status,
+    droppedAt: enrollment.dropped_at || null,
     student: student.full_name || 'Student',
     grade: normalizeGradeLabel(student.grade),
     school: student.elementary_school || '',
@@ -1316,18 +1348,18 @@ function progressTimeline(items) {
 function applicationCards(apps) {
   if (!apps.length) return '<p class="muted">暂无申请记录</p>'
   return `<div class="application-list">${apps.map((app) => {
-    const [label, labelClass] = parentAppLabel(app.status)
-    const invoice = S.invoices.find((item) => item.applicationId === app.id)
+    const [label, labelClass] = app.status!=='withdrawn' && invoicePaidForApplication(app) ? ['付款已完成','paid'] : parentAppLabel(app.status,app.droppedAt)
+    const invoice = invoiceForApplication(app)
     const courseNames = app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')
     return `<article class="application-card">
       <div class="application-card-head"><div><p class="item-title">${app.student}</p><p class="item-meta">${gradeLabel(app.grade)} · ${courseNames || '未选择课程'}</p></div><span class="status ${labelClass}">${label}</span></div>
       <p class="item-meta">付款偏好：${applicationPaymentPreference(app) || '未选择'}</p>
       <p class="application-next">${parentNextAction(app)}</p>
       <p class="item-meta">${parentApplicationNote(app)}</p>
-      ${progressTimeline(parentProgress(app))}
+      ${app.droppedAt ? '' : progressTimeline(parentProgress(app))}
       <div class="application-card-actions">
-        ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : '<span class="tiny">付款尚未开放。学校确认后会在这张申请卡里显示入口。</span>'}
-        <button class="button secondary" data-parent-withdraw="course:${app.id}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
+        ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : app.droppedAt ? '<span class="tiny">账单和付款记录可在“账单”中查看，退款请联系学校。</span>' : '<span class="tiny">付款尚未开放。学校确认后会在这张申请卡里显示入口。</span>'}
+        <button class="button secondary" data-parent-withdraw="course:${app.id}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.droppedAt ? '已退课' : app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
         ${app.status==='withdrawn' && canEditChild(app.studentId) ? `<button class="button primary" data-parent-resubmit="course:${app.id}">重新申请</button>` : ''}
       </div>
     </article>`
@@ -1554,22 +1586,20 @@ function table(rows, heads, courseIds = []) {
 
 function billingPage() {
   const admin = S.role === 'admin'
-  const visibleInvoices = admin ? S.invoices : S.invoices.filter((invoice) => {
-    if (!invoice.applicationId && !invoice.applicationIds?.length) return true
-    const app = S.applications.find((item) => item.id === invoice.applicationId)
-    const apps = invoice.applicationIds?.length ? S.applications.filter((item) => invoice.applicationIds.includes(item.id)) : [app]
-    return apps.some((item) => item && ['payment_open', 'invoiced', 'paid', 'enrolled'].includes(item.status))
-  })
-  const paidTotal = visibleInvoices.reduce((sum, invoice) => sum + (invoice.paid || 0), 0)
-  const dueTotal = visibleInvoices.reduce((sum, invoice) => sum + Math.max(0, (invoice.total || 0) - (invoice.paid || 0)), 0)
-  const unpaidCount = visibleInvoices.filter((invoice) => invoice.status !== 'paid').length
+  // Server RLS and parentViewData already restrict invoices to accessible children.
+  // Retain historical invoices when their original course has been dropped.
+  const visibleInvoices = S.invoices
+  const activeInvoices=visibleInvoices.filter(invoice=>invoice.status!=='void')
+  const paidTotal = activeInvoices.reduce((sum, invoice) => sum + (invoice.paid || 0), 0)
+  const dueTotal = activeInvoices.reduce((sum, invoice) => sum + Math.max(0, (invoice.total || 0) - (invoice.paid || 0)), 0)
+  const unpaidCount = activeInvoices.filter((invoice) => invoice.status !== 'paid').length
   const rows = visibleInvoices.map((invoice) => {
     const paid = invoice.status === 'paid'
     const partial = invoice.status === 'partial' || ((invoice.paid || 0) > 0 && (invoice.paid || 0) < (invoice.total || 0))
     const balance = Math.max(0, (invoice.total || 0) - (invoice.paid || 0))
     const paymentProgress = `<div class="payment-progress"><strong>${usd(invoice.total)}</strong><span>已付 ${usd(invoice.paid || 0)}</span><span>余额 ${usd(balance)}</span></div>`
-    const actions = `<div class="admin-actions"><button class="icon-button" data-invoice="${invoice.id}">▤</button>${admin && !paid ? `<button class="button rust compact-action" data-invoice-confirm="${invoice.id}">确认收款</button>` : ''}</div>`
-    return [invoice.id, invoicePeriodLabel(invoice), invoice.due, invoice.student, invoice.item, paymentMethodLabel(invoice.method), paymentProgress, `<span class="status ${paid ? 'paid' : 'pending'}">${paid ? '已支付' : partial ? '部分付款' : '待支付'}</span>`, actions]
+    const actions = `<div class="admin-actions"><button class="icon-button" data-invoice="${invoice.id}" aria-label="查看账单 ${escapeHtml(invoiceDisplayNumber(invoice))}">▤</button>${admin && !paid && invoice.status!=='void' ? `<button class="button rust compact-action" data-invoice-confirm="${invoice.id}">确认收款</button>` : ''}</div>`
+    return [escapeHtml(invoiceDisplayNumber(invoice)), invoicePeriodLabel(invoice), invoice.due, invoice.student, invoice.item, paymentMethodLabel(invoice.method), paymentProgress, `<span class="status ${paid ? 'paid' : 'pending'}">${invoice.status==='void' ? '已作废' : paid ? '已支付' : partial ? '部分付款' : '待支付'}</span>`, actions]
   })
   return `${head('BILLING', admin ? '财务与账单' : '账单与付款', admin ? '管理账单、收款、付款提醒及账户余额。' : '只有学校确认并开放付款后，账单和付款说明才会显示。')}
     ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张账单`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : `${billingReminderCard()}${paymentGateCard()}`}
@@ -1583,8 +1613,8 @@ function adminMonthlyTuitionReminder() {
   const rows = adminMonthlyTuitionRows()
   const total = rows.reduce((sum, row) => sum + Number(String(row[3]).replace(/[^0-9.]/g, '') || 0), 0)
   return `<section class="card table-card">
-    <div class="section-title"><div><h2>${nextMonthKey()} 月付名单</h2><p>${rows.length} 个孩子预计需要缴纳下个月月费 · 合计 ${usd(total)}</p></div></div>
-    ${rows.length ? table(rows, ['家长', '孩子', '月付项目', '预计金额', '下月账单', '状态']) : '<p class="muted">暂无按月付款学生。</p>'}
+    <div class="section-title"><div><h2>${nextMonthKey()} 月付名单</h2><p>${rows.length} 名学生预计需要缴纳下个月月费 · 合计 ${usd(total)}</p></div></div>
+    ${rows.length ? table(rows, ['家长', '学生', '月付项目', '预计金额', '下月账单', '状态']) : '<p class="muted">暂无按月付款学生。</p>'}
   </section>`
 }
 
@@ -1667,27 +1697,25 @@ function combinedBillingDrafts() {
   const groups = combinedBillingGroups()
   if (!groups.length) return `<section class="card table-card"><div class="section-title"><div><h2>合并账单草稿</h2><p>暂无可合并项目</p></div></div><p class="muted">通过申请或校车申请后，未开票项目会出现在这里。</p></section>`
   const rows = groups.map((group) => {
-    const items = group.apps.flatMap((app) => appInvoiceItems(app, group.plan)).concat(group.transports.map((request) => transportInvoiceItem(request, group.plan)))
-    const total = items.reduce((sum, item) => sum + item.amount, 0)
+    const total = combinedInvoiceTotal(localCombinedInvoiceDraft(group))/100
     return [
       group.parent || '家长',
       group.student || '学生',
-      group.plan === 'monthly' ? '按月' : '整学期',
+      escapeHtml(S.terms.find(term=>term.id===group.termId)?.name || ''),
       `${group.apps.length} 个课程申请 / ${group.transports.length} 个校车申请`,
       `<b>${usd(total)}</b>`,
       `<button class="button primary compact-action" data-combined-invoice="${group.key}">生成合并账单</button>`
     ]
   })
-  return `<section class="card table-card"><div class="section-title"><div><h2>合并账单草稿</h2><p>${groups.length} 组可合并项目 · 按家长、学生和付款方式分组</p></div></div>${table(rows, ['家长', '学生', '账单类型', '项目', '估算金额', '操作'])}</section>`
+  return `<section class="card table-card"><div class="section-title"><div><h2>合并账单草稿</h2><p>${groups.length} 组可合并项目 · 同一学生、同一学期合并，生成前可预览并调整首期月费和注册费</p></div></div>${table(rows, ['家长', '学生', '学期', '项目', '估算金额', '操作'])}</section>`
 }
 
 function paymentGateCard() {
-  const openApp = parentApplications().find(canParentPay)
-  if (!openApp) {
+  const invoice=S.invoices.find(item=>!['void','draft','paid'].includes(item.status) && (item.total || 0)>(item.paid || 0) && canPayChild(item.studentId))
+  if (!invoice) {
     return `<div class="payment-card card"><div><span class="eyebrow">${sectionLabel("PAYMENT LOCKED")}</span><h2>付款尚未开放</h2><strong>$0.00</strong><p>学校确认并开放付款时，这里才会显示账单。</p></div><div class="card-visual"><span>未开放</span><span>审核中</span><b>待处理</b></div></div>`
   }
-  const invoice = invoiceForApplication(openApp)
-  return `<div class="payment-card card"><div><span class="eyebrow">${sectionLabel("PAYMENT OPEN")}</span><h2>${openApp.student} 的付款已开放</h2><strong>${usd(invoice?.total || 0)}</strong><p>${invoice?.item || '课程账单'}${payLabel() ? ` · ${payLabel()}` : ''}</p><button class="button cream" data-pay="${invoice?.id}">查看付款说明</button></div><div class="card-visual"><span>付款</span><span>${config.paymentMode === 'stripe' ? '银行卡' : 'QuickPay'}</span><b>${invoice?.id || '账单'}</b></div></div>`
+  return `<div class="payment-card card"><div><span class="eyebrow">${sectionLabel("PAYMENT OPEN")}</span><h2>${escapeHtml(invoice.student)} 的付款已开放</h2><strong>${usd(Math.max(0,invoice.total-(invoice.paid || 0)))}</strong><p>${escapeHtml(invoice.item || '课程账单')}${payLabel() ? ` · ${payLabel()}` : ''}</p><button class="button cream" data-pay="${invoice.id}">查看付款说明</button></div><div class="card-visual"><span>付款</span><span>${config.paymentMode === 'stripe' ? '银行卡' : 'QuickPay'}</span><b>${escapeHtml(invoiceDisplayNumber(invoice))}</b></div></div>`
 }
 
 function teacherPage() {
@@ -1810,11 +1838,11 @@ function adminPage() {
 }
 
 function applicationsPage() {
-  const views=[['children','按孩子管理'],['courses','按课程管理'],['transport','按校车管理']]
+  const views=[['children','按学生管理'],['courses','按课程管理'],['transport','校车管理']]
   const content=S.adminApplicationView==='courses' ? adminCourseApplicationsPanel() : S.adminApplicationView==='transport' ? adminTransportApplicationsPanel() : adminChildApplicationsPanel()
-  return `${head('APPLICATIONS', '申请管理', '管理员在这里通过申请、撤回申请、开放付款，并确认报名。')}
+  return `${head('APPLICATIONS', '申请管理', '直接审核申请、开放付款、确认报名，并办理退课。')}
     ${termSelector()}
-    <div class="stat-grid admin-stats">${stat('审', '课程申请', String(filteredApplications().length), '课程 / 开放日 / 付款', 'gold')}${stat('车', '校车申请', String(adminTransportRequests(false).length), '放学校车服务', 'blue')}${stat('孩', '孩子档案', String(S.students.length), '家长已添加孩子', 'green')}${stat('$', '待付款', String(S.invoices.filter((invoice) => invoice.status !== 'paid').length), '开放付款后生成', 'rust')}</div>
+    <div class="stat-grid admin-stats">${stat('审', '课程申请', String(filteredApplications().length), '课程 / 开放日 / 付款', 'gold')}${stat('车', '校车申请', String(adminTransportRequests(false).length), '放学校车服务', 'blue')}${stat('学', '学生档案', String(S.students.length), '家长已添加学生', 'green')}${stat('$', '待付款', String(S.invoices.filter((invoice) => invoice.status !== 'paid').length), '开放付款后生成', 'rust')}</div>
     <div class="application-view-switch" role="group" aria-label="申请管理方式">${views.map(([value,label])=>`<button type="button" class="button ${S.adminApplicationView===value ? 'primary' : 'secondary'}" data-application-view="${value}" aria-pressed="${S.adminApplicationView===value}">${label}</button>`).join('')}</div>
     <div id="application-management-panel">${content}</div>`
 }
@@ -1830,7 +1858,7 @@ function adminChildApplicationsPanel() {
   S.adminChildPage=page.page
   const pagination=`<div class="admin-actions admin-child-pagination"><button class="button secondary" type="button" data-admin-child-page="previous" ${page.page===0 ? 'disabled' : ''}>上一页</button><span>第 ${page.page+1} / ${page.pages} 页 · 共 ${page.total} 人</span><button class="button secondary" type="button" data-admin-child-page="next" ${page.page>=page.pages-1 ? 'disabled' : ''}>下一页</button></div>`
   if(!page.items.length) S.adminChildKey=''
-  return `<section class="card table-card"><div class="section-title"><div><h2>按孩子管理</h2><p>${page.total} 个孩子 · 每页最多 5 人</p></div></div><div class="admin-child-filters"><label class="field-label">搜索孩子姓名<input class="field-input" type="search" id="admin-child-search" value="${escapeHtml(S.adminChildSearch)}" placeholder="输入孩子姓名"></label><div class="admin-child-checkboxes"><label class="deleted-course-toggle"><input type="checkbox" id="admin-child-pending-only" ${S.adminChildPendingOnly ? 'checked' : ''}>仅显示待处理</label><label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-students" ${S.adminShowDeletedStudents ? 'checked' : ''}>显示已删除学生</label></div></div>${page.items.length ? adminChildApplicationQueue(page.items,pagination) : '<p class="muted">没有符合搜索或筛选条件的孩子。</p>'+pagination}</section>`
+  return `<section class="card table-card"><div class="section-title"><div><h2>按学生管理</h2><p>${page.total} 名学生 · 每页最多 5 人</p></div></div><div class="admin-child-filters"><label class="field-label">搜索学生姓名<input class="field-input" type="search" id="admin-child-search" value="${escapeHtml(S.adminChildSearch)}" placeholder="输入学生姓名"></label><div class="admin-child-checkboxes"><label class="deleted-course-toggle"><input type="checkbox" id="admin-child-pending-only" ${S.adminChildPendingOnly ? 'checked' : ''}>仅显示待处理</label><label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-students" ${S.adminShowDeletedStudents ? 'checked' : ''}>显示已删除学生</label></div></div>${page.items.length ? adminChildApplicationQueue(page.items,pagination) : '<p class="muted">没有符合搜索或筛选条件的学生。</p>'+pagination}</section>`
 }
 
 function adminCourseApplicationsPanel(camp=false) {
@@ -1846,13 +1874,38 @@ function adminCourseApplicationsPanel(camp=false) {
   })
   const comparator=createCourseComparator([...groups.values()].map(group=>group.course),{sort:'default',titleOf:courseDisplayTitle,gradesOf:courseEligibleGrades})
   const sorted=[...groups.values()].sort((a,b)=>comparator(a.course,b.course))
-  if(S[selectionKey] && !groups.has(S[selectionKey])) S[selectionKey]=''
-  const visible=sorted.filter(group=>!S[selectionKey] || group.course.id===S[selectionKey])
-  return `<section class="card"><div class="section-title"><div><h2>${camp ? '营队申请管理' : '按课程管理'}</h2><p>每${camp ? '个营队' : '门课程'}单独查看、审核和撤回申请。</p></div><label class="field-label">${camp ? '营队' : '课程'}筛选<select class="field-input" id="${camp ? 'camp-application-filter' : 'application-course-filter'}"><option value="">全部${camp ? '营队' : '课程'}</option>${sorted.map(({course,apps})=>`<option value="${escapeHtml(course.id)}" ${S[selectionKey]===course.id ? 'selected' : ''}>${escapeHtml(courseDisplayTitle(course))} · ${escapeHtml(S.terms.find(term=>term.id===course.termId)?.name || '学期待确认')}（${apps.length} 条）</option>`).join('')}</select></label></div></section>
-    ${visible.length ? visible.map(({course,apps})=>{
-      const pending=apps.filter(app=>['submitted','under_review'].includes(app.status)).length
-      return `<section class="card table-card" data-application-course="${escapeHtml(course.id)}"><div class="section-title"><div><h3>${escapeHtml(courseDisplayTitle(course))}</h3><p>${escapeHtml(S.terms.find(term=>term.id===course.termId)?.name || '学期待确认')} · ${apps.length} 条申请 · ${pending} 条待审核</p></div>${courseIsDeleted(course) ? '<span class="status pending">已删除</span>' : ''}</div>${applicationAdminTable(apps)}</section>`
-    }).join('') : `<section class="card"><p class="muted">所选学期暂无${camp ? '营队' : '课程'}申请。</p></section>`}`
+  if(!groups.has(S[selectionKey])) S[selectionKey]=sorted[0]?.course.id || ''
+  const selected=groups.get(S[selectionKey])
+  const list=sorted.map(({course,apps})=>adminRequestGroupRow({
+    key:course.id,kind:camp ? 'camp' : 'course',selected:S[selectionKey]===course.id,title:courseDisplayTitle(course),
+    subtitle:S.terms.find(term=>term.id===course.termId)?.name || '学期待确认',
+    counts:[[apps.length,'申请'],[apps.filter(app=>['submitted','under_review'].includes(app.status)).length,'待审核'],[apps.filter(app=>app.status==='waitlisted').length,'候补']]
+  })).join('')
+  return `<section class="card table-card"><div class="section-title"><div><h2>${camp ? '营队申请管理' : '按课程管理'}</h2><p>${sorted.length} ${camp ? '个营队' : '门课程'} · 点击清单查看申请，点击学生姓名查看学生详情。</p></div></div>${list ? `<div class="admin-child-compact-list admin-request-group-list">${list}</div>` : `<p class="muted">所选学期暂无${camp ? '营队' : '课程'}申请。</p>`}${selected ? `<article class="admin-child-card admin-child-detail" data-application-course="${escapeHtml(selected.course.id)}"><div class="section-title"><div><h3>${escapeHtml(courseDisplayTitle(selected.course))}</h3><p>${selected.apps.length} 条申请</p></div>${courseIsDeleted(selected.course) ? '<span class="status pending">已删除</span>' : ''}</div>${applicationAdminTable(selected.apps)}</article>` : ''}</section>`
+}
+
+function adminRequestGroupRow({key,kind,selected,title,subtitle,counts}) {
+  return `<button type="button" class="admin-child-row admin-request-group-row ${selected ? 'active' : ''}" data-request-group="${escapeHtml(key)}" data-request-group-kind="${kind}" aria-pressed="${selected}"><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(subtitle)}</small></span>${counts.map(([count,label])=>`<span><b>${count}</b><small>${label}</small></span>`).join('')}<i>${selected ? '正在查看' : '查看 ›'}</i></button>`
+}
+
+function adminStudentLink(key,name) {
+  return key ? `<button type="button" class="admin-student-link" data-admin-student-open="${escapeHtml(key)}" aria-label="查看${escapeHtml(name)}的学生详情">${escapeHtml(name)}</button>` : escapeHtml(name)
+}
+
+function openAdminStudent(key) {
+  if(S.role!=='admin') return
+  const groups=adminChildApplicationGroups({includeDeleted:true})
+  const target=groups.find(group=>group.key===key || group.studentId===key)
+  if(!target){toast('找不到此学生，请刷新后重试');return}
+  S.page='applications';S.adminApplicationView='children';S.adminChildSearch=''
+  if(isDeletedChild(target.studentId)) S.adminShowDeletedStudents=true
+  if(!adminChildPendingCount(target)) S.adminChildPendingOnly=false
+  const visible=groups.filter(group=>(S.adminShowDeletedStudents || !isDeletedChild(group.studentId)) && (!S.adminChildPendingOnly || adminChildPendingCount(group)>0))
+  S.adminChildPage=Math.max(0,Math.floor(visible.findIndex(group=>group.key===target.key)/5))
+  S.adminChildKey=target.key
+  render()
+  const detail=$('.admin-child-detail')
+  detail?.setAttribute('tabindex','-1');detail?.focus({preventScroll:true});detail?.scrollIntoView({behavior:'smooth',block:'start'})
 }
 
 function adminChildApplicationGroups({ includeDeleted = true } = {}) {
@@ -1862,7 +1915,7 @@ function adminChildApplicationGroups({ includeDeleted = true } = {}) {
       groups.set(key, {
         key,
         studentId: seed.studentId || '',
-        student: seed.student || '孩子姓名待填',
+        student: seed.student || '学生姓名待填',
         parentId: seed.parentId || '',
         parent: seed.parent || '家长待填',
         grade: seed.grade || '',
@@ -1916,7 +1969,7 @@ function adminChildApplicationGroups({ includeDeleted = true } = {}) {
 
 function adminChildApplicationQueue(groups = adminChildApplicationGroups({ includeDeleted: S.adminShowDeletedStudents }), pagination='') {
   if (!groups.some((group) => group.key === S.adminChildKey)) S.adminChildKey = groups[0]?.key || ''
-  if (!groups.length) return '<p class="muted">暂无孩子档案或申请。</p>'
+  if (!groups.length) return '<p class="muted">暂无学生档案或申请。</p>'
   const selectedGroup = groups.find((group) => group.key === S.adminChildKey)
   const rows = groups.map(adminChildSummaryRow).join('')
   return `<div class="admin-child-compact-list">${rows}</div>${pagination}${selectedGroup ? adminChildDetailPanel(selectedGroup) : ''}`
@@ -1989,7 +2042,7 @@ function adminChildSummaryRow(group) {
 
 function adminChildDetailPanel(group) {
   const billingGroups = combinedBillingGroups()
-  const draftInvoices = billingGroups.filter((item) => item.studentId === group.studentId || (!item.studentId && item.student === group.student))
+  const draftInvoices = billingGroups.filter((item) => (item.studentId === group.studentId || (!item.studentId && item.student === group.student)) && (S.termFilter==='all' || item.termId===S.termFilter))
   const invoices = uniqueInvoicesForChild(group)
   const student = S.students.find((item) => item.id === group.studentId)
   return `<article class="admin-child-card admin-child-detail">
@@ -1999,14 +2052,14 @@ function adminChildDetailPanel(group) {
       </div>
       <div class="admin-child-grid">
         ${adminStudentReviewPanel(group.studentId)}
-        ${student ? `<div class="admin-child-section"><strong>紧急联系与健康信息</strong><p>紧急联系人：${emergencyContactSummary(student)}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p></div>` : ''}
+        <div class="admin-child-section"><strong>紧急联系与健康信息</strong>${student ? `<p>紧急联系人：${emergencyContactSummary(student)}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p>` : '<p class="muted">暂未找到学生档案。</p>'}</div>
         <div class="admin-child-section"><strong>课程申请</strong>${group.apps.length ? group.apps.map(adminChildCourseItem).join('') : '<p class="muted">暂无课程申请。</p>'}</div>
         <div class="admin-child-section"><strong>校车申请</strong>${group.transports.length ? group.transports.map(adminChildTransportItem).join('') : '<p class="muted">暂无校车申请。</p>'}</div>
       </div>
       ${adminStudentStampPanel(group.studentId)}
       <div class="admin-child-billing">
         <div><strong>账单</strong><span>${invoices.length ? invoices.map((invoice) => `${invoice.id} · ${invoicePeriodLabel(invoice)} · ${usd(invoice.total || 0)} · ${statusLabel(invoice.status || 'open')}`).join('<br>') : '暂无账单'}</span></div>
-        <div class="admin-actions">${draftInvoices.map((invoiceGroup) => `<button class="button primary compact-action" data-combined-invoice="${invoiceGroup.key}">生成${invoiceGroup.plan === 'monthly' ? '月度' : '整学期'}合并账单</button>`).join('')}</div>
+        <div class="admin-actions">${draftInvoices.map((invoiceGroup) => `<button class="button primary compact-action" data-combined-invoice="${invoiceGroup.key}">预览合并账单</button>`).join('')}</div>
       </div>
     </article>`
 }
@@ -2078,9 +2131,9 @@ function parentRequestHistoryPanel() {
   const rows=S.requestHistoryRecords.map(event=>{
     const item=event.snapshot || {},courseList=item.courses || []
     const kind=event.request_kind==='transport' ? '校车' : courseList.length && courseList.every(course=>course.category==='Camp') ? '营队' : '课程'
-    const action=({submitted:'提交申请',withdrawn:'撤回申请',replaced:'原申请存档',baseline:'上线前记录',seat_cancelled:'学校取消座位'})[event.event_type] || event.event_type
+    const action=({submitted:'提交申请',withdrawn:'撤回申请',replaced:'原申请存档',baseline:'上线前记录',seat_cancelled:'学校取消座位',course_dropped:'学校办理退课'})[event.event_type] || event.event_type
     const content=event.request_kind==='transport' ? item.school : courseList.map(course=>course.title).join('、')
-    return [escapeHtml(formatStudentStampTime(event.occurred_at)),escapeHtml(item.student || S.students.find(child=>child.id===event.student_id)?.name || '孩子档案'),escapeHtml(item.term || S.terms.find(term=>term.id===event.term_id)?.name || ''),kind,action,`${escapeHtml(content || '未记录课程信息')}<br><small>${escapeHtml(event.request_kind==='transport' ? item.status==='cancelled' && item.cancelled_after_payment ? '付款后取消' : transportStatusLabel(item.status) : parentAppLabel(item.status)[0])}</small>${item.note ? `<details><summary>申请备注</summary><p class="request-history-note">${escapeHtml(item.note)}</p></details>` : ''}`]
+    return [escapeHtml(formatStudentStampTime(event.occurred_at)),escapeHtml(item.student || S.students.find(child=>child.id===event.student_id)?.name || '孩子档案'),escapeHtml(item.term || S.terms.find(term=>term.id===event.term_id)?.name || ''),kind,action,`${escapeHtml(content || '未记录课程信息')}<br><small>${escapeHtml(event.request_kind==='transport' ? item.status==='cancelled' && item.cancelled_after_payment ? '付款后取消' : transportStatusLabel(item.status) : parentAppLabel(item.status,item.dropped_at)[0])}</small>${item.note ? `<details><summary>申请备注</summary><p class="request-history-note">${escapeHtml(item.note)}</p></details>` : ''}`]
   })
   return `<section class="card table-card request-history-panel" id="parent-request-history"><div class="section-title"><div><h2>申请历史</h2><p>保留每次提交、撤回与替代的记录，时间按学校所在地显示。上线前未记录的操作时间无法追溯。</p></div></div>${S.requestHistoryError ? `<p role="alert">${escapeHtml(errorLabel(S.requestHistoryError))}</p><button class="button secondary" data-request-history-retry>重新读取</button>` : rows.length ? table(rows,['时间','孩子','学期','申请类别','操作','申请内容']) : `<p class="muted">${isProductionConnected && !S.requestHistoryLoaded ? '正在读取历史记录…' : '暂无历史操作记录。'}</p>`}${S.requestHistoryMore ? `<button class="button secondary" data-request-history-more ${S.requestHistoryBusy ? 'disabled' : ''}>${S.requestHistoryBusy ? '正在读取…' : '加载更早记录'}</button>` : ''}</section>`
 }
@@ -2098,7 +2151,7 @@ async function readParentRequestHistory(more=false) {
 }
 function recordDemoRequestEvent(kind,request,eventType) {
   const id=Math.max(Date.now(),Number(S.requestHistoryRecords[0]?.id || 0)+1)
-  S.requestHistoryRecords.unshift({id,request_kind:kind,request_id:request.id,student_id:request.studentId,term_id:request.termId,event_type:eventType,occurred_at:new Date().toISOString(),snapshot:{student:request.student,term:S.terms.find(term=>term.id===request.termId)?.name,status:request.status,note:request.notes || request.scheduleNote || '',school:request.schoolName,cancelled_after_payment:request.cancelledAfterPayment,courses:(request.courseIds || []).map(courseId=>({id:courseId,title:courseDisplayTitle(courseById(courseId)),category:courseById(courseId)?.cat}))}})
+  S.requestHistoryRecords.unshift({id,request_kind:kind,request_id:request.id,student_id:request.studentId,term_id:request.termId,event_type:eventType,occurred_at:new Date().toISOString(),snapshot:{student:request.student,term:S.terms.find(term=>term.id===request.termId)?.name,status:request.status,note:request.notes || request.scheduleNote || '',school:request.schoolName,cancelled_after_payment:request.cancelledAfterPayment,dropped_at:request.droppedAt,courses:(request.courseIds || []).map(courseId=>({id:courseId,title:courseDisplayTitle(courseById(courseId)),category:courseById(courseId)?.cat}))}})
 }
 function parentTransportRequestsPanel(requests=parentTransportRequests()) {
   const rows=requests.map(request=>{
@@ -2109,7 +2162,7 @@ function parentTransportRequestsPanel(requests=parentTransportRequests()) {
 }
 
 function adminTransportPage() {
-  return `${head('TRANSPORT', '校车申请管理', '按学校查看校车需求，并跟踪校车费用付款情况。', '<button class="button primary" data-destination-new>＋ 新增目的地</button>')}
+  return `${head('TRANSPORT', '校车管理', '按学校查看校车需求，并跟踪校车费用付款情况。', '<button class="button primary" data-destination-new>＋ 新增目的地</button>')}
     ${termSelector()}
     <section class="card table-card"><div class="section-title"><div><h2>校车目的地</h2><p>每学期费用必填，每月费用选填。</p></div></div>${S.destinationError ? '<p class="muted">暂时无法读取目的地，请确认数据库更新后重试。</p>' : table(S.transportDestinations.filter((item) => S.termFilter === 'all' || item.term_id === S.termFilter).map((item) => [escapeHtml(item.school_name), escapeHtml(S.terms.find((term) => term.id === item.term_id)?.name || ''), usd(item.semester_fee_cents / 100), item.monthly_fee_cents == null ? '—' : usd(item.monthly_fee_cents / 100)]), ['学校名称', '学期', '费用/每学期', '费用/每月'])}</section>
     ${transportSchoolSummary()}
@@ -2117,13 +2170,26 @@ function adminTransportPage() {
 }
 
 function adminTransportApplicationsPanel() {
-  return `<section class="card table-card"><div class="section-title"><div><h2>校车申请</h2><p>${adminTransportRequests().length} 条请求 · 已预留、已付款在前，候补按名次排列</p></div><label>学校筛选<select class="field-input" id="transport-school-filter"><option value="">全部学校</option>${[...new Set(adminTransportRequests(false).map(request=>request.schoolName))].sort((a,b)=>a.localeCompare(b)).map(school=>`<option value="${escapeHtml(school)}" ${S.transportSchoolFilter===school ? 'selected' : ''}>${escapeHtml(school || '学校待填')}</option>`).join('')}</select></label></div>${adminTransportTable()}</section>`
+  const groups=new Map()
+  adminTransportRequests(false).forEach(request=>{
+    const key=request.schoolName || ''
+    if(!groups.has(key)) groups.set(key,[])
+    groups.get(key).push(request)
+  })
+  const schools=[...groups.keys()].sort((a,b)=>a.localeCompare(b))
+  if(!groups.has(S.transportSchoolFilter)) S.transportSchoolFilter=schools[0] || ''
+  const selected=groups.get(S.transportSchoolFilter)
+  const list=schools.map(school=>{
+    const requests=groups.get(school)
+    return adminRequestGroupRow({key:school,kind:'school',selected:S.transportSchoolFilter===school,title:school || '学校待填',subtitle:'校车申请',counts:[[requests.length,'申请'],[requests.filter(request=>['approved','active'].includes(request.status)).length,'已预留 / 已付款'],[requests.filter(request=>request.status==='waitlisted').length,'候补']]})
+  }).join('')
+  return `<section class="card table-card"><div class="section-title"><div><h2>校车管理</h2><p>${schools.length} 所学校 · 点击学校查看申请，点击学生姓名查看学生详情。</p></div></div>${list ? `<div class="admin-child-compact-list admin-request-group-list">${list}</div>` : '<p class="muted">所选学期暂无校车申请。</p>'}${selected ? `<article class="admin-child-card admin-child-detail" data-school-requests="${escapeHtml(S.transportSchoolFilter)}"><div class="section-title"><div><h3>${escapeHtml(S.transportSchoolFilter || '学校待填')}</h3><p>${selected.length} 条申请 · 已预留、已付款在前，候补按名次排列</p></div></div>${adminTransportTable(selected)}</article>` : ''}</section>`
 }
 
 function transportSchoolSummary() {
   const paidRequests = S.transportRequests.filter(request=>['approved','active'].includes(request.status) && !request.supersededAt && transportRequestPaid(request))
   if (!paidRequests.length) {
-    return `<section class="card"><div class="section-title"><div><h2>按学校汇总</h2><p>暂无已完成付款的校车孩子</p></div><button class="button secondary" data-transport-xls>导出 XLS</button></div><p class="muted">校车费用付清后，孩子会显示在这里。</p></section>`
+    return `<section class="card"><div class="section-title"><div><h2>按学校汇总</h2><p>暂无已完成付款的校车学生</p></div><button class="button secondary" data-transport-xls>导出 XLS</button></div><p class="muted">校车费用付清后，学生会显示在这里。</p></section>`
   }
   const groups = paidRequests.reduce((acc, request) => {
     const school = request.schoolName || '学校待填'
@@ -2138,20 +2204,20 @@ function transportSchoolSummary() {
         .sort((a, b) => (a.student || '').localeCompare(b.student || ''))
         .map((request) => `<li><strong>${request.student}</strong><span>${request.parent} · ${request.serviceType}</span></li>`)
         .join('')
-      return `<article class="transport-school-card"><div class="section-title"><div><h3>${school}</h3><p>${requests.length} 个孩子需要接</p></div><span class="pill">${requests.length}</span></div><ul>${children}</ul></article>`
+      return `<article class="transport-school-card"><div class="section-title"><div><h3>${school}</h3><p>${requests.length} 名学生需要接</p></div><span class="pill">${requests.length}</span></div><ul>${children}</ul></article>`
     })
     .join('')
-  return `<section class="card"><div class="section-title"><div><h2>按学校汇总</h2><p>已完成付款，需要安排校车的孩子</p></div><div class="admin-actions"><span class="pill">${paidRequests.length} 个孩子</span><button class="button secondary" data-transport-xls>导出 XLS</button></div></div><div class="transport-school-grid">${cards}</div></section>`
+  return `<section class="card"><div class="section-title"><div><h2>按学校汇总</h2><p>已完成付款，需要安排校车的学生</p></div><div class="admin-actions"><span class="pill">${paidRequests.length} 名学生</span><button class="button secondary" data-transport-xls>导出 XLS</button></div></div><div class="transport-school-grid">${cards}</div></section>`
 }
 
-function adminTransportTable() {
+function adminTransportTable(requests=adminTransportRequests()) {
   const positions=isProductionConnected ? Object.fromEntries(S.transportRequests.map(request=>[request.id,request.waitlistPosition])) : transportWaitlistPositions(S.transportRequests,S.students)
-  const sortedRequests = adminTransportRequests().sort((a,b)=>compareTransportRequests(a,b,positions))
+  const sortedRequests = [...requests].sort((a,b)=>compareTransportRequests(a,b,positions))
   const rows = sortedRequests.map((request) => {
     const statusClass = request.status === 'approved' || request.status === 'active' ? 'paid' : 'pending'
-    return [escapeHtml(request.parent), escapeHtml(request.student), escapeHtml(request.schoolName), transportRequestDescription(request), `<span class="status ${statusClass}">${transportRequestStatusLabel(request)}</span>`, transportPaymentBadge(request), adminTransportActions(request)]
+    return [escapeHtml(request.parent), adminStudentLink(request.studentId || `transport:${request.student}:${request.parent}`,request.student), escapeHtml(request.schoolName), transportRequestDescription(request), `<span class="status ${statusClass}">${transportRequestStatusLabel(request)}</span>`, transportPaymentBadge(request), adminTransportActions(request)]
   })
-  return rows.length ? table(rows, ['家长', '孩子', '学校', '说明', '状态', '付款', '操作']) : '<p class="muted">暂无符合筛选条件的校车申请。</p>'
+  return rows.length ? table(rows, ['家长', '学生', '学校', '说明', '状态', '付款', '操作']) : '<p class="muted">暂无符合筛选条件的校车申请。</p>'
 }
 
 function adminTransportRequests(filterSchool=true) {
@@ -2185,28 +2251,21 @@ function transportRequestDescription(request) {
 function applicationAdminTable(visibleApps = filteredApplications()) {
   const rows = visibleApps.map((app) => {
     const [label, labelClass] = adminStatusLabel(app)
-    return [app.parent, app.student, app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), applicationPaymentPreference(app) || '未选择', `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
+    return [escapeHtml(app.parent), adminStudentLink(app.studentId || `app:${app.student}:${app.parent}`,app.student), app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('<br>'), applicationPaymentPreference(app) || '未选择', `<span class="status ${labelClass}">${label}</span>`, adminActions(app)]
   })
   return table(rows, ['家长', '学生', '课程', '付款偏好', '状态', '操作'])
 }
 
 function adminActions(app) {
+  if(app.droppedAt || app.supersededAt || isDeletedChild(app.studentId)) return ''
   const controls = []
-  if (app.status === 'submitted') {
-    controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:review">开始审核</button><button class="button danger compact-action" data-app-action="${app.id}:withdraw">撤回</button>`)
-  }
-  if (app.status === 'under_review') {
-    controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button secondary compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button secondary compact-action" data-app-action="${app.id}:submit">退回待审核</button>`)
-  }
-  if (app.status === 'waitlisted') {
-    controls.push(`<button class="button secondary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button warning compact-action" data-app-action="${app.id}:waitlist">候补</button><button class="button danger compact-action" data-app-action="${app.id}:withdraw">撤回</button>`)
-  }
-  if (app.status === 'withdrawn') {
-    controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:submit">重新加入审核</button>`)
+  if (['submitted','under_review','waitlisted'].includes(app.status)) {
+    controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:accept">通过</button><button class="button secondary compact-action" data-app-action="${app.id}:waitlist" ${app.status==='waitlisted' ? 'disabled' : ''}>候补</button><button class="button danger compact-action" data-app-action="${app.id}:decline">拒绝</button>`)
   }
   if (app.status === 'accepted') controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:openpay">开放付款</button>`)
-  if (app.status === 'payment_open' && !invoicePaidForApplication(app)) controls.push(`<button class="button rust compact-action" data-app-action="${app.id}:confirm">确认收款</button>`)
-  if (app.status !== 'enrolled' && invoicePaidForApplication(app)) controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:finalize">确认入班</button>`)
+  if (['payment_open','invoiced'].includes(app.status) && !invoicePaidForApplication(app)) controls.push(`<button class="button rust compact-action" data-app-action="${app.id}:confirm">确认收款</button>`)
+  if (['accepted','payment_open','invoiced','paid'].includes(app.status) && invoicePaidForApplication(app)) controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:finalize">确认入班</button>`)
+  if (['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status)) controls.push(`<button class="button danger compact-action" data-course-drop="${app.id}">退课</button>`)
   return `<div class="admin-actions">${controls.join('')}</div>`
 }
 
@@ -2217,9 +2276,9 @@ function enrollmentsPage() {
     enrollment.courseTitle,
     enrollment.teacherName || '待定',
     enrollment.school,
-    `<span class="status paid">${statusLabel(enrollment.status)}</span>`
+    `<span class="status ${enrollment.droppedAt ? 'pending' : 'paid'}">${enrollment.droppedAt ? '已退课' : statusLabel(enrollment.status)}</span>`
   ])
-  return `${head('STUDENTS', '学生管理', '查看孩子资料、学期确认状态、操作记录和正式报名。', '<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}${termSelector()}<section class="card table-card"><div class="section-title"><div><h2>孩子资料与学期确认</h2><p>包含尚未提交报名的孩子；点击孩子查看资料与历次记录。</p></div><label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-students" ${S.adminShowDeletedStudents ? 'checked' : ''}>显示已删除学生</label></div>${adminChildApplicationQueue()}</section><section class="card table-card"><div class="section-title"><div><h2>正式报名名单</h2><p>${rows.length} 条报名记录</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '老师', '学校', '状态']) : '<p class="muted">暂无正式报名。管理员确认收款并完成入班后显示。</p>'}</section>`
+  return `${head('STUDENTS', '学生管理', '查看学生资料、学期确认状态、操作记录和正式报名。', '<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}${termSelector()}<section class="card table-card"><div class="section-title"><div><h2>学生资料与学期确认</h2><p>包含尚未提交报名的学生；点击学生查看资料与历次记录。</p></div><label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-students" ${S.adminShowDeletedStudents ? 'checked' : ''}>显示已删除学生</label></div>${adminChildApplicationQueue()}</section><section class="card table-card"><div class="section-title"><div><h2>正式报名名单</h2><p>${rows.length} 条报名记录</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '老师', '学校', '状态']) : '<p class="muted">暂无正式报名。管理员确认收款并完成入班后显示。</p>'}</section>`
 }
 
 function backupPage() {
@@ -2428,33 +2487,15 @@ function termModal(term = {}) {
     </form></div></div>`
 }
 
-function paymentPlanModal(applicationId) {
-  const app = S.applications.find((item) => item.id === applicationId)
-  const canMonthly = app && applicationAllowsMonthly(app)
-  const courseSummary = app?.courseIds.map((courseId) => courseDisplayTitle(courseById(courseId))).filter(Boolean).join('、') || '课程'
-  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">${sectionLabel("PAYMENT")}</span><h2>开放付款</h2></div><button class="icon-button" data-close>×</button></div>
-    <div class="modal-content">
-      <p class="muted">${courseSummary}。选择月付时，已设置月费的课程和校车按月计费；未设置月费的课程仍收整学期学费。整学期付款使用课程填写的每学期金额。</p>
-      <div class="student-picker">
-        <button class="student-option" data-payment-plan="${applicationId}:semester"><div class="mini-avatar">$</div><div><strong>整学期缴费</strong><span>所有课程和校车按整学期计费；包含一次性费用。</span></div></button>
-        ${canMonthly ? `<button class="student-option" data-payment-plan="${applicationId}:monthly"><div class="mini-avatar">$</div><div><strong>按月缴费项目</strong><span>已设置月费的课程和校车按月收费；其他课程收整学期学费。</span></div></button>` : '<div class="student-option disabled"><div class="mini-avatar">$</div><div><strong>不支持按月缴费</strong><span>这个申请的课程未设置月费，也没有已批准的校车服务。</span></div></div>'}
-      </div>
-    </div>
-    <div class="modal-actions"><button class="button secondary" data-close>取消</button></div></div></div>`
-}
-
 function invoiceModal(invoice) {
-  const app = invoice.applicationId ? S.applications.find((item) => item.id === invoice.applicationId) : null
-  const locked = app && !canParentPay(app)
-  const lineItems = invoice.items?.length ? invoice.items.map((item) => [item.description, '1', usd(item.amount)]) : [[invoice.item, '1', usd(invoice.total)]]
-  if (invoice.credit) lineItems.push(['抵扣余额', '1', `-${usd(invoice.credit)}`])
-  const confirmAction = S.role === 'admin' && invoice.status !== 'paid'
+  const locked = ['draft','void'].includes(invoice.status) || (S.role==='parent' && (!canPayChild(invoice.studentId) || invoiceHasDeletedCourse(invoice)))
+  const confirmAction = S.role === 'admin' && !['paid','void'].includes(invoice.status)
     ? `<button class="button rust" data-invoice-confirm="${invoice.id}">确认收款</button>`
     : ''
-  const editAction = S.role === 'admin'
+  const editAction = S.role === 'admin' && invoice.status!=='void'
     ? `<button class="button secondary" data-invoice-edit="${invoice.id}">编辑账单</button>`
     : ''
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>账单</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper"><div class="invoice-brand">${brand()}<div><b>${invoice.id}</b><span>${statusLabel(invoice.status)}</span></div></div><div class="invoice-meta"><div><small>付款人</small><strong>${invoice.parent}</strong><span>${invoice.student} · 家庭账户</span></div><div><small>账期</small><strong>${invoicePeriodLabel(invoice)}</strong><span>到期日期：${invoice.due}</span></div></div>${table(lineItems, ['项目说明', '数量', '金额'])}<div class="invoice-total"><span>总金额</span><b>${usd(invoice.total)}</b><span>已付款</span><b>${usd(invoice.paid)}</b><span>待付款</span><b>${usd(Math.max(0, invoice.total - invoice.paid))}</b></div>${locked ? '<p class="tiny">付款尚未开放。请等待学校通知。</p>' : paymentPanel(invoice.total, invoice.id)}<footer><p>感谢您与孩子一起学习、成长。</p><span>转账备注请填写账单编号</span></footer></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${editAction}${confirmAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>账单 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div>${invoicePaper(invoice,{zelleEmail:config.zelleRecipientEmail,schoolPhone:config.schoolPhone})}<div class="invoice-payment-actions no-print">${locked ? '<p class="tiny">此账单仅供查看历史记录。</p>' : paymentPanel(invoice.total,invoice.id)}</div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${editAction}${confirmAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
 }
 
 function invoiceEditModal(invoice) {
@@ -2484,6 +2525,7 @@ function paymentConfirmModal(invoice) {
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">${sectionLabel("PAYMENT")}</span><h2>记录收款</h2></div><button class="icon-button" data-close>×</button></div>
     <form class="modal-content auth-form" id="payment-confirm-form" onsubmit="return false">
       <input type="hidden" id="payment-invoice-id" value="${invoice?.id || ''}">
+      <input type="hidden" id="payment-request-id" value="${crypto.randomUUID()}">
       <input type="hidden" id="payment-return-role" value="${S.role}">
       <input type="hidden" id="payment-return-page" value="${S.page}">
       <div class="order-box">
@@ -2583,18 +2625,16 @@ function bind() {
     S.adminApplicationView=button.dataset.applicationView
     render()
   })
-  $('#application-course-filter')?.addEventListener('change',event=>{
-    S.adminApplicationCourseId=event.target.value
+  $$('[data-request-group]').forEach(button=>button.onclick=()=>{
+    if(S.role!=='admin') return
+    const kind=button.dataset.requestGroupKind,key=button.dataset.requestGroup
+    if(kind==='school') S.transportSchoolFilter=key
+    else if(kind==='camp') S.adminCampApplicationCourseId=key
+    else if(kind==='course') S.adminApplicationCourseId=key
+    else return
     render()
   })
-  $('#camp-application-filter')?.addEventListener('change',event=>{
-    S.adminCampApplicationCourseId=event.target.value
-    render()
-  })
-  $('#transport-school-filter')?.addEventListener('change',event=>{
-    S.transportSchoolFilter=event.target.value
-    render()
-  })
+  $$('[data-admin-student-open]').forEach(button=>button.onclick=()=>openAdminStudent(button.dataset.adminStudentOpen))
   $$('[data-student-stamps]').forEach(button => button.onclick=()=>{button.disabled=true;void loadAdminStudentStamps(button.dataset.studentStamps,Boolean(S.studentStampCache[button.dataset.studentStamps]?.items.length))})
   $$('[data-student-stamp-page]').forEach(button => button.onclick=()=>{
     const studentId=button.dataset.studentStampPage,cache=S.studentStampCache[studentId]
@@ -2858,6 +2898,7 @@ function bind() {
     modalBind()
   })
   $$('[data-app-action]').forEach((button) => button.onclick = () => updateApplication(button.dataset.appAction))
+  $$('[data-course-drop]').forEach(button=>button.onclick=()=>openCourseDrop(button.dataset.courseDrop))
   $$('[data-parent-withdraw]').forEach(button => button.onclick = () => openParentWithdrawal(button.dataset.parentWithdraw))
   $$('[data-parent-resubmit]').forEach(button => button.onclick = () => {
     const [kind,id]=button.dataset.parentResubmit.split(':')
@@ -3028,7 +3069,7 @@ function exportTransportPickupXls() {
       付款: '已付清'
     }))
   if (!rows.length) {
-    toast('暂无已付清的校车孩子可导出')
+    toast('暂无已付清的校车学生可导出')
     return
   }
   const headers = Object.keys(rows[0])
@@ -3836,6 +3877,7 @@ async function handlePaymentConfirmSubmit(event) {
         invoiceId: invoice.id,
         provider: config.paymentMode === 'stripe' ? 'manual' : 'quickpay',
         amountCents: Math.round(amount * 100),
+        requestId: $('#payment-request-id')?.value,
         reference,
         note
       })
@@ -3932,50 +3974,106 @@ async function handleInvoiceEditSubmit(event) {
   }
 }
 
-function createCombinedInvoice(groupKey) {
-  if (isProductionConnected) {
-    toast('暂不能生成合并账单，请分别为申请生成账单。')
-    return
-  }
+async function createCombinedInvoice(groupKey) {
   const group = combinedBillingGroups().find((item) => item.key === groupKey)
   if (!group) return toast('没有可合并的账单项目')
-  const items = group.apps.flatMap((app) => appInvoiceItems(app, group.plan))
-    .concat(group.transports.map((request) => transportInvoiceItem(request, group.plan)))
-  if (group.plan === 'semester' && group.apps.length) {
-    items.unshift({ description: '注册费', amount: 50 })
-  }
-  const total = items.reduce((sum, item) => sum + item.amount, 0)
-  const invoice = {
-    id: `INV-2026-${Math.floor(Math.random() * 9000 + 1000)}`,
-    applicationId: group.apps[0]?.id || '',
-    applicationIds: group.apps.map((app) => app.id),
-    transportRequestIds: group.transports.map((request) => request.id),
-    parentId: group.parentId,
-    parent: group.parent,
-    student: group.student,
-    item: group.plan === 'monthly' ? '月度合并账单（课程 + 校车）' : '整学期合并账单（课程 + 校车 + 一次性费用）',
-    items,
-    method: payLabel(),
-    total,
-    paid: 0,
-    status: 'unpaid',
-    due: 'Sep 30, 2026',
-    paymentPlan: group.plan,
-    periodLabel: group.plan === 'monthly' ? nextMonthLabel().replace('月度提醒', '月度账单') : '整学期账单'
-  }
+  await openCombinedInvoicePreview(group)
+}
+
+function localCombinedInvoiceDraft(group,plan='preferred',month=null) {
+  const student=S.students.find(item=>item.id===group.studentId) || {id:group.studentId,name:group.student,parentId:group.parentId}
+  const parent=S.profiles.find(item=>item.id===student.parentId) || {id:group.parentId,full_name:group.parent}
+  const term=S.terms.find(item=>item.id===group.termId) || {id:group.termId,name:'学期待确认'}
+  return demoCombinedInvoiceDraft(group,{student,parent,term,courses,invoices:S.invoices,plan,month})
+}
+
+function combinedPreviewRequest(ctx) {
+  return {studentId:ctx.group.studentId,termId:ctx.group.termId,applicationIds:ctx.group.apps.map(app=>app.id),transportIds:ctx.group.transports.map(request=>request.id),plan:ctx.plan,month:ctx.month}
+}
+
+async function openCombinedInvoicePreview(group,plan='preferred') {
+  if(S.role!=='admin' || $('#combined-invoice-layer')) return
+  const term=S.terms.find(item=>item.id===group.termId)
+  const ctx={group,plan,month:(term?.starts_on || term?.startsOn || '').slice(0,7) || currentMonthKey(),
+    dueOn:new Date(Date.now()+7*86400000).toLocaleDateString('en-CA',{timeZone:'America/Chicago'}),notes:'',adjustments:{},generationKey:crypto.randomUUID(),loading:true,error:''}
+  S.combinedInvoicePreview=ctx
+  document.body.insertAdjacentHTML('beforeend','<div class="modal-layer" id="combined-invoice-layer"></div>')
+  await loadCombinedInvoicePreview(ctx)
+}
+
+async function loadCombinedInvoicePreview(ctx) {
+  ctx.loading=true;ctx.error='';ctx.previewError=false
+  renderCombinedInvoicePreview(ctx)
+  try {
+    const draft=isProductionConnected ? await previewCombinedInvoice(combinedPreviewRequest(ctx)) : localCombinedInvoiceDraft(ctx.group,ctx.plan,ctx.month)
+    if(S.combinedInvoicePreview!==ctx) return
+    ctx.draft=draft;ctx.month=draft.month
+    ctx.adjustments=Object.fromEntries(Object.entries(ctx.adjustments).filter(([key])=>draft.lines.some(line=>line.key===key && line.editable)))
+  } catch(error){ctx.error=error.message || '无法读取账单预览，请重试';ctx.previewError=true}
+  finally {ctx.loading=false;if(S.combinedInvoicePreview===ctx) renderCombinedInvoicePreview(ctx)}
+}
+
+function readCombinedInvoiceForm(ctx) {
+  const adjustments={}
+  $$('[data-combined-amount]').forEach(input=>{
+    const line=ctx.draft.lines.find(item=>item.key===input.dataset.combinedAmount)
+    const value=invoiceAmountCents(input.value)
+    if(value!==line.amount_cents) adjustments[line.key]=value
+  })
+  combinedInvoiceTotal(ctx.draft,adjustments)
+  ctx.adjustments=adjustments;ctx.notes=$('#combined-invoice-notes')?.value || '';ctx.dueOn=$('#combined-invoice-due')?.value || ctx.dueOn
+  return adjustments
+}
+
+function renderCombinedInvoicePreview(ctx) {
+  const layer=$('#combined-invoice-layer')
+  if(!layer || S.combinedInvoicePreview!==ctx) return
+  const draft=ctx.draft
+  const rows=(draft?.lines || []).map(line=>[escapeHtml(line.description),escapeHtml(line.billing_period),line.editable ? `<label class="invoice-amount-field"><span class="sr-only">${escapeHtml(line.description)}金额（美元）</span><input class="field-input" type="number" min="0" max="21474836.47" step="0.01" required data-combined-amount="${escapeHtml(line.key)}" value="${((ctx.adjustments[line.key] ?? line.amount_cents)/100).toFixed(2)}"></label>` : usd(line.amount_cents/100)])
+  layer.innerHTML=`<div class="modal invoice-preview-modal" role="dialog" aria-modal="true" aria-labelledby="combined-invoice-title"><div class="modal-head"><h2 id="combined-invoice-title">合并账单预览</h2><button class="icon-button" type="button" data-combined-close aria-label="关闭预览">×</button></div>${ctx.loading ? '<div class="modal-content"><p>正在读取费用与学生资料…</p></div>' : `<form class="modal-content auth-form" id="combined-invoice-form">${draft ? `<p><strong>${escapeHtml(draft.student.name)}</strong> · ${escapeHtml(gradeLabel(draft.student.grade))} · ${escapeHtml(draft.term.name)}</p><p class="muted">付款人：${escapeHtml(draft.parent.name || '')} · ${escapeHtml(draft.parent.email || '')}</p><div class="form-grid"><label>计费方式<select class="field-input" id="combined-invoice-plan">${[['preferred','按申请付款偏好'],['monthly','可月付项目按月，其他按学期'],['semester','所有项目按整学期']].map(([value,label])=>`<option value="${value}" ${ctx.plan===value ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label>首期月费账期<input class="field-input" type="month" id="combined-invoice-month" value="${escapeHtml(ctx.month)}" required></label></div>${table(rows,['收费项目','账期','金额（美元）'])}<p class="tiny">可调整首期月费和注册费；整学期学费和材料费使用已设置的费用。</p><div class="combined-invoice-total"><span>合计</span><strong data-combined-total>${usd(combinedInvoiceTotal(draft,ctx.adjustments)/100)}</strong></div><div class="form-grid"><label>付款截止日期<input class="field-input" type="date" id="combined-invoice-due" value="${escapeHtml(ctx.dueOn)}" required></label><label>账单备注<input class="field-input" id="combined-invoice-notes" value="${escapeHtml(ctx.notes)}" maxlength="2000" placeholder="选填"></label></div>` : ''}<p id="combined-invoice-error" role="alert">${escapeHtml(ctx.error || '')}</p><div class="modal-actions"><button type="button" class="button secondary" data-combined-close>取消</button><button type="button" class="button secondary" data-combined-reload>重新预览</button><button class="button primary" type="submit" ${!draft || ctx.previewError ? 'disabled' : ''}>确认生成账单</button></div></form>`}</div>`
+  layer.querySelectorAll('[data-combined-close]').forEach(button=>button.onclick=()=>{if(!ctx.generating){layer.remove();S.combinedInvoicePreview=null}})
+  layer.querySelectorAll('[data-combined-amount]').forEach(input=>input.oninput=()=>{
+    try {readCombinedInvoiceForm(ctx);$('[data-combined-total]').textContent=usd(combinedInvoiceTotal(ctx.draft,ctx.adjustments)/100);$('#combined-invoice-error').textContent=''}
+    catch(error){$('#combined-invoice-error').textContent=error.message}
+  })
+  const reload=()=>{try{if(ctx.draft) readCombinedInvoiceForm(ctx);ctx.plan=$('#combined-invoice-plan')?.value || ctx.plan;ctx.month=$('#combined-invoice-month')?.value || ctx.month;void loadCombinedInvoicePreview(ctx)}catch(error){$('#combined-invoice-error').textContent=error.message}}
+  $('#combined-invoice-plan')?.addEventListener('change',reload);$('#combined-invoice-month')?.addEventListener('change',reload)
+  $('[data-combined-reload]')?.addEventListener('click',reload)
+  $('#combined-invoice-form')?.addEventListener('submit',async event=>{
+    event.preventDefault()
+    if(ctx.generating || !ctx.draft || ctx.previewError || S.role!=='admin') return
+    try {
+      const adjustments=readCombinedInvoiceForm(ctx)
+      ctx.generating=true;layer.querySelectorAll('button,input,select').forEach(input=>input.disabled=true)
+      const result=isProductionConnected ? await generateCombinedInvoice({...combinedPreviewRequest(ctx),token:ctx.draft.preview_token,adjustments,dueOn:ctx.dueOn,generationKey:ctx.generationKey,notes:ctx.notes}) : saveDemoCombinedInvoice(ctx)
+      if(isProductionConnected) {
+        try {await refreshRemoteData()} catch {layer.remove();S.combinedInvoicePreview=null;toast(`账单 ${result.invoice_number} 已生成，请刷新查看`);return}
+      }
+      layer.remove();S.combinedInvoicePreview=null;render()
+      const invoice=S.invoices.find(item=>item.id===result.invoice_id)
+      if(invoice){$('#modal')?.remove();document.body.insertAdjacentHTML('beforeend',invoiceModal(invoice));modalBind()}
+      toast(`账单 ${result.invoice_number} 已生成`)
+    } catch(error){ctx.generating=false;ctx.error=error.message || '账单生成失败，请重试';renderCombinedInvoicePreview(ctx)}
+  })
+}
+
+function saveDemoCombinedInvoice(ctx) {
+  const old=S.invoices.find(invoice=>invoice.generationKey===ctx.generationKey)
+  if(old) return {invoice_id:old.id,invoice_number:invoiceDisplayNumber(old)}
+  const total=combinedInvoiceTotal(ctx.draft,ctx.adjustments)
+  const term=ctx.draft.term,prefix=`${term.year || term.name?.match(/\d{4}/)?.[0] || new Date().getFullYear()}${({spring:'S',summer:'U',fall:'F',winter:'W'})[String(term.season).toLowerCase()] || 'T'}`
+  const sequence=Math.max(0,...S.invoices.filter(invoice=>invoice.number?.startsWith(prefix)).map(invoice=>Number(invoice.number.slice(prefix.length)) || 0))+1
+  const number=prefix+String(sequence).padStart(4,'0'),id=crypto.randomUUID()
+  const lines=ctx.draft.lines.map(line=>({...line,amount_cents:ctx.adjustments[line.key] ?? line.amount_cents}))
+  const invoice={id,number,generationKey:ctx.generationKey,termId:ctx.group.termId,studentId:ctx.group.studentId,parentId:ctx.group.parentId,
+    parent:ctx.draft.parent.name,student:ctx.draft.student.name,studentGrade:ctx.draft.student.grade,parentEmail:ctx.draft.parent.email,parentPhone:ctx.draft.parent.phone,
+    applicationId:ctx.group.apps[0]?.id || '',applicationIds:ctx.group.apps.map(app=>app.id),transportRequestIds:ctx.group.transports.map(request=>request.id),
+    snapshot:{...ctx.draft,lines,school:{name:'Glimmer Grove Academy',chinese_name:'拾光中文学校',phone:'512-200-5002',zelle:config.zelleRecipientEmail}},billingNotes:ctx.notes,
+    items:lines.map(line=>({description:line.description,amount:line.amount_cents/100,billingPeriod:line.billing_period,applicationId:line.source_kind==='application' ? line.source_id : '',transportRequestId:line.source_kind==='transport' ? line.source_id : '',source:line})),
+    issuedOn:new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'}),due:ctx.dueOn,total:total/100,paid:0,status:total===0 ? 'paid' : 'unpaid',item:'合并账单',invoiceType:lines.some(line=>line.period_key===ctx.month) ? 'monthly' : 'semester',periodKey:ctx.month,periodLabel:ctx.draft.term.name}
   S.invoices.unshift(invoice)
-  group.apps.forEach((app) => {
-    app.status = 'payment_open'
-    app.paymentOpen = true
-    app.paymentPlan = group.plan
-    app.notes = `合并账单已开放：${invoice.id}`
-  })
-  group.transports.forEach((request) => {
-    if (request.status === 'pending') request.status = 'approved'
-    request.invoiceId = invoice.id
-  })
-  render()
-  toast(`合并账单已生成：${invoice.id}`)
+  ctx.group.apps.forEach(app=>{app.status='payment_open';app.paymentOpen=true;app.paymentPlan=lines.some(line=>line.source_id===app.id && line.component==='tuition' && line.period_key===ctx.month) ? 'monthly' : 'semester'})
+  return {invoice_id:id,invoice_number:number,created:true}
 }
 
 async function openChildDeletion(studentId) {
@@ -4363,7 +4461,7 @@ function paymentPanel(total, invoiceId) {
       <div><small>收款人</small><b>${config.zelleRecipientName}</b></div>
       <div><small>收款账号</small><b>${config.zelleRecipientEmail}</b></div>
       <div><small>付款金额</small><b>${usd(balance)}</b></div>
-      <div><small>Memo</small><b>${invoiceId}</b></div>
+      <div><small>付款备注</small><b>${escapeHtml(invoice?.student || '')} · ${escapeHtml(invoiceDisplayNumber(invoice))}</b></div>
     </div>
     ${credited}${credit}<p class="tiny">付款后请保留银行 reference / confirmation。管理员会在财务页手动确认收款。</p>
   </div>`
@@ -4598,6 +4696,29 @@ function openParentWithdrawal(payload) {
   }
 }
 
+function openCourseDrop(applicationId) {
+  const app=S.applications.find(item=>item.id===applicationId)
+  if(S.role!=='admin' || !app || app.droppedAt || app.supersededAt || !['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status)) return
+  if($('#course-drop-layer')) return
+  const titles=app.courseIds.map(id=>courseDisplayTitle(courseById(id))).filter(Boolean).join('、')
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="course-drop-layer"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="course-drop-heading"><div class="modal-head"><h2 id="course-drop-heading">确认退课？</h2></div><div class="modal-content"><p>学生：<strong>${escapeHtml(app.student)}</strong></p><p>课程：<strong>${escapeHtml(titles)}</strong></p><p>退课后取消该学生的课程名额，并从正式名单及教师端名单中移除。申请、报名和账单历史会保留，已有账单和付款不会自动退款或调整。</p><p id="course-drop-error" role="alert"></p></div><div class="modal-actions"><button class="button secondary" id="course-drop-back">保留课程</button><button class="button danger" id="course-drop-confirm">确认退课</button></div></div></div>`)
+  $('#course-drop-back').onclick=()=>$('#course-drop-layer')?.remove()
+  $('#course-drop-confirm').onclick=async()=>{
+    const confirm=$('#course-drop-confirm'),back=$('#course-drop-back')
+    confirm.disabled=true;back.disabled=true
+    try {
+      if(isProductionConnected){await dropCourseApplication(app.id);await refreshRemoteData()}
+      else {
+        app.status='withdrawn';app.droppedAt=new Date().toISOString();app.paymentOpen=false
+        S.enrollments.filter(item=>(item.applicationId===app.id || (item.studentId===app.studentId && item.termId===app.termId && app.courseIds.includes(item.courseId))) && item.status==='active').forEach(item=>{item.status='cancelled';item.droppedAt=app.droppedAt})
+        S.enrolled=S.enrolled.filter(id=>!app.courseIds.includes(id) || S.enrollments.some(item=>item.courseId===id && item.status==='active'))
+        recordDemoRequestEvent('course',app,'course_dropped')
+      }
+      $('#course-drop-layer')?.remove();render();toast('已办理退课，历史记录已保留')
+    } catch(error){$('#course-drop-error').textContent=error.message || '退课失败，请重试';confirm.disabled=false;back.disabled=false}
+  }
+}
+
 async function updateApplication(payload) {
   const parts = payload.split(':')
   let [id, action, paymentPlan] = parts
@@ -4607,28 +4728,27 @@ async function updateApplication(payload) {
     paymentPlan = parts[2]
   }
   const app = S.applications.find((item) => item.id === id)
-  if (!app) return
+  if (!app || S.role!=='admin' || app.supersededAt || app.droppedAt) return
+  if(['accept','waitlist','decline'].includes(action) && !['submitted','under_review','waitlisted'].includes(app.status)) return
+  if(['openpay','confirm','finalize'].includes(action) && !['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status)) return
+  if (['openpay','finalize'].includes(action) && app.courseIds.some(courseId=>courseIsDeleted(courseById(courseId)))) return toast('申请包含已删除课程，请先处理该申请')
+  if(action==='openpay') {
+    await openCombinedInvoicePreview({key:`${app.studentId}:${app.termId}`,studentId:app.studentId,termId:app.termId,parentId:app.parentId,parent:app.parent,student:app.student,apps:[app],transports:[]},paymentPlan || 'preferred')
+    return
+  }
   if (S.role !== 'admin' && applicationHasDeletedCourse(app)) return toast('相关课程已删除，当前仅可查看历史记录')
   if (['openpay', 'finalize'].includes(action) && app.courseIds.some((courseId) => courseIsDeleted(courseById(courseId)))) return toast('申请包含已删除课程，请先处理该申请')
   const statusByAction = {
-    submit: 'submitted',
-    review: 'under_review',
     accept: 'accepted',
     waitlist: 'waitlisted',
     decline: 'declined',
     openpay: 'payment_open',
     confirm: 'payment_open',
-    finalize: 'enrolled',
-    withdraw: 'withdrawn'
+    finalize: 'enrolled'
   }
   const nextStatus = statusByAction[action]
   if (!nextStatus) return
 
-  if (action === 'openpay' && !paymentPlan) {
-    document.body.insertAdjacentHTML('beforeend', paymentPlanModal(id))
-    modalBind()
-    return
-  }
   if (action === 'confirm') {
     const invoice = invoiceForApplication(app)
     if (!invoice) return toast('请先生成 invoice')
@@ -4639,9 +4759,7 @@ async function updateApplication(payload) {
 
   if (isProductionConnected) {
     try {
-      if (action === 'openpay') {
-        await openPaymentForApplication({ applicationId: id, paymentPlan })
-      } else if (action === 'confirm') {
+      if (action === 'confirm') {
         await confirmManualPaymentForApplication({ applicationId: id, provider: config.paymentMode === 'stripe' ? 'stripe' : 'quickpay' })
       } else if (action === 'finalize') {
         await finalizeEnrollmentForApplication({ applicationId: id })
@@ -4657,16 +4775,6 @@ async function updateApplication(payload) {
     return
   }
 
-  if (action === 'review') {
-    app.status = 'under_review'
-    app.notes = '学校正在审核申请。'
-  }
-  if (action === 'submit') {
-    app.status = 'submitted'
-    app.paymentOpen = false
-    app.notes = '申请已退回待审核队列。'
-    S.invoices = S.invoices.filter((invoice) => invoice.applicationId !== app.id || invoice.status === 'paid')
-  }
   if (action === 'accept') {
     app.status = 'accepted'
     app.notes = '已录取。下一步由管理员开放付款。'
@@ -4679,68 +4787,7 @@ async function updateApplication(payload) {
     app.status = 'declined'
     app.notes = '本期暂不匹配，未开放付款。'
   }
-  if (action === 'withdraw') {
-    app.status = 'withdrawn'
-    app.paymentOpen = false
-    app.notes = '管理员已撤回此申请。'
-  }
-  if (action === 'openpay') {
-    app.status = 'payment_open'
-    app.paymentOpen = true
-    const plan = paymentPlan === 'monthly' && applicationAllowsMonthly(app) ? 'monthly' : 'semester'
-    const months = applicationBillingMonths(app)
-    app.paymentPlan = plan
-    const invoiceItems = app.courseIds.flatMap((courseId) => {
-      const course = courseById(courseId)
-      if (!course) return []
-      const tuition = plan === 'monthly' && courseAllowsMonthly(course)
-        ? courseMonthlyTuition(course)
-        : courseSemesterTuition(course, months)
-      const bookFee = course?.bookFee || 0
-      const tuitionLabel = plan === 'monthly' && courseAllowsMonthly(course)
-        ? '月学费'
-        : '学期学费'
-      return [
-        { description: `${courseDisplayTitle(course)} ${tuitionLabel}`, amount: tuition },
-        ...(bookFee ? [{ description: `${courseDisplayTitle(course)} 书本/材料费`, amount: bookFee }] : [])
-      ]
-    })
-    invoiceItems.push({ description: '注册费', amount: 50 })
-    const transport = activeTransportForStudent(app.studentId)
-    const transportTotal = transport ? transportCharge(transport, plan) : 0
-    if (transportTotal) invoiceItems.push({ description: `${transport.schoolName} ${plan === 'monthly' ? '月度校车费' : '学期校车费'}`, amount: transportTotal })
-    const total = invoiceItems.reduce((sum, item) => sum + item.amount, 0)
-    const existingInvoice = invoiceForApplication(app)
-    const invoicePayload = {
-      id: `INV-2026-${Math.floor(Math.random() * 9000 + 1000)}`,
-      applicationId: app.id,
-      parent: app.parent,
-      student: app.student,
-      item: plan === 'monthly' ? '首月混合账单（整学期项目 + 月付项目）' : '整学期总账单（课程 + 校车 + 一次性费用）',
-      periodKey: plan === 'monthly' ? 'month-1' : 'full-semester',
-      periodLabel: plan === 'monthly' ? '首月混合账单' : '整学期账单',
-      items: invoiceItems,
-      method: payLabel(),
-      total,
-      paid: 0,
-      status: 'unpaid',
-      due: 'Sep 25, 2026'
-    }
-    if (existingInvoice && existingInvoice.status !== 'paid') {
-      Object.assign(existingInvoice, {
-        item: invoicePayload.item,
-        periodKey: invoicePayload.periodKey,
-        periodLabel: invoicePayload.periodLabel,
-        items: invoicePayload.items,
-        total: invoicePayload.total,
-        status: (existingInvoice.paid || 0) > 0 ? 'partial' : 'unpaid',
-        due: invoicePayload.due
-      })
-    } else if (!existingInvoice) {
-      S.invoices.unshift(invoicePayload)
-    }
-    app.notes = '付款已开放，家长端可见账单。'
-  }
+  if(['accept','waitlist','decline'].includes(action)) app.decidedAt=new Date().toISOString()
   if (action === 'finalize') {
     if (!invoicePaidForApplication(app)) {
       toast('账单 尚未付清，不能确认入班')
@@ -4754,6 +4801,7 @@ async function updateApplication(payload) {
         S.enrollments.push({
           id: `enr-${Math.floor(Math.random() * 9000 + 1000)}`,
           applicationId: app.id,
+          studentId: app.studentId,
           student: app.student,
           grade: app.grade,
           courseId,

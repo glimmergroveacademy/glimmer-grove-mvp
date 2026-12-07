@@ -1,15 +1,12 @@
 import { config, isProductionConnected } from './config.js'
 import { createClient } from '@supabase/supabase-js'
-import { coursePricing, parseTuition, courseTuitionCents } from './coursePricing.js'
-import { transportPricing, transportCharge } from './transportPricing.js'
+import { parseTuition } from './coursePricing.js'
 import { parentViewData } from './portalRoles.js'
 import { parentProfileValues } from './parentProfile.js'
 import { validateHomeworkFiles, validateHomeworkDetails } from './homework.js'
 import { validateEmergencyContacts, studentEmergencyContacts } from './emergencyContacts.js'
 
 let client
-const REGISTRATION_FEE_CENTS = 5000
-const SEMESTER_MONTHS = 4.5
 
 export async function getSupabase() {
   if (!isProductionConnected) return null
@@ -33,7 +30,7 @@ export async function loadPortalData({ role, userId } = {}) {
       .from('applications')
     .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, email, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
       .order('created_at', { ascending: false }),
-    supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name), students(full_name), applications(status)').order('created_at', { ascending: false }),
+    supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name,email,phone), students(full_name,grade), applications(status)').order('created_at', { ascending: false }),
     supabase.from('payments').select('*, invoices(id, application_id, parent_id, students(full_name))').order('received_at', { ascending: false }),
     supabase.from('enrollments').select('*, students(*), courses(id, title, teacher_id, teacher_name, weekday, starts_at, ends_at)').order('created_at', { ascending: false }),
     supabase.from('transport_requests').select('*, parent:profiles!transport_requests_parent_id_fkey(id, full_name, phone), students(*)').is('superseded_at',null).order('created_at', { ascending: false }),
@@ -395,6 +392,11 @@ export async function withdrawParentRequest(kind,requestId) {
 
 export async function updateApplicationStatus({ applicationId, status }) {
   const supabase = await getSupabase()
+  if(['accepted','waitlisted','declined'].includes(status)) {
+    const {data,error}=await supabase.rpc('decide_course_application',{p_application_id:applicationId,p_status:status})
+    if(error) throw error
+    return data
+  }
   const now = new Date().toISOString()
   const timestampByStatus = {
     under_review: { review_started_at: now },
@@ -433,153 +435,20 @@ export async function updateApplicationAdminNotes({ applicationId, adminNotes })
   return data
 }
 
-export async function openPaymentForApplication({ applicationId, paymentPlan = 'semester' }) {
-  const supabase = await getSupabase()
-  const now = new Date().toISOString()
-  const plan = paymentPlan === 'monthly' ? 'monthly' : 'semester'
-  const periodKey = plan === 'monthly' ? `${new Date().toISOString().slice(0, 7)}:month-1` : 'full-semester'
-
-  const { data: existingInvoice, error: existingInvoiceError } = await supabase
-    .from('invoices')
-    .select('id, invoice_items(id)')
-    .eq('application_id', applicationId)
-    .eq('invoice_type', plan)
-    .eq('period_key', periodKey)
-    .maybeSingle()
-  if (existingInvoiceError) throw existingInvoiceError
-
-  const { data: application, error: applicationError } = await supabase
-    .from('applications')
-    .select('id, parent_id, student_id, term_id, status, terms(billing_months), application_course_choices(include_book_fee, courses(*))')
-    .eq('id', applicationId)
-    .single()
-  if (applicationError) throw applicationError
-  if (!['accepted', 'payment_open', 'invoiced'].includes(application.status)) {
-    throw new Error('只有已录取的申请可以开放付款')
+export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = '管理员手动确认收款', reference = '', requestId = crypto.randomUUID() }) {
+  const supabase=await getSupabase()
+  let targetId=invoiceId
+  if(!targetId) {
+    const {data,error}=await supabase.from('invoices').select('id').eq('application_id',applicationId).order('created_at',{ascending:false}).limit(1).single()
+    if(error) throw error
+    targetId=data.id
   }
-
-  const { data: transportRequests, error: transportError } = await supabase
-    .from('transport_requests')
-    .select('id, school_name, schedule_note, status, semester_fee_cents, monthly_fee_cents')
-    .eq('student_id', application.student_id)
-    .eq('term_id', application.term_id)
-    .is('superseded_at', null)
-    .in('status', ['approved', 'active'])
-  if (transportError) throw transportError
-
-  const courseChoices = application.application_course_choices || []
-  if (courseChoices.some((choice) => choice.courses?.deleted_at || choice.courses?.status === 'deleted')) throw new Error('申请包含已删除课程，请先联系学校处理')
-  const billingMonths = Number(application.terms?.billing_months || SEMESTER_MONTHS)
-  const monthlyAllowed = courseChoices.some((choice) => choice.courses && coursePricing(choice.courses, billingMonths).monthly != null) || (transportRequests?.[0] && transportPricing(transportRequests[0]).monthly != null)
-  if (plan === 'monthly' && !monthlyAllowed) {
-    throw new Error('这个申请不支持月付：课程未设置月费，也没有已批准的校车服务')
-  }
-  const items = courseChoices.flatMap((choice) => {
-    const course = choice.courses || {}
-    const rows = []
-    const amount = courseTuitionCents(course, plan, billingMonths)
-    if (amount) {
-      const monthlyCourse = coursePricing(course, billingMonths).monthly != null
-      rows.push({ description: `${course.title || 'Course'} ${plan === 'monthly' && monthlyCourse ? '月学费' : '学期学费'}`, amount_cents: amount })
-    }
-    if (plan === 'semester' && choice.include_book_fee && course.book_fee_cents) {
-      rows.push({ description: `${course.title || 'Course'} 书本/材料费`, amount_cents: course.book_fee_cents })
-    }
-    return rows
+  const {data,error}=await supabase.rpc('record_manual_invoice_payment',{
+    p_invoice_id:targetId,p_amount_cents:amountCents,p_provider:provider==='stripe' ? 'manual' : provider,p_reference:reference,p_note:note,p_request_id:requestId
   })
-  if (plan === 'semester') {
-    items.push({ description: '注册费', amount_cents: REGISTRATION_FEE_CENTS })
-  }
-
-  const transportItem = transportInvoiceItem(transportRequests?.[0], plan)
-  if (transportItem) items.push(transportItem)
-
-  const totalCents = items.reduce((sum, item) => sum + item.amount_cents, 0)
-  if (totalCents <= 0) throw new Error('无法创建账单：课程金额为空')
-
-  if (existingInvoice) {
-    if (!existingInvoice.invoice_items?.length) {
-      await insertInvoiceItems(supabase, existingInvoice.id, items)
-    }
-    await updateApplicationStatus({ applicationId, status: 'payment_open' })
-    return existingInvoice
-  }
-
-  const dueOn = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-  const { data: invoice, error: invoiceError } = await supabase
-    .from('invoices')
-    .insert({
-      parent_id: application.parent_id,
-      student_id: application.student_id,
-      application_id: application.id,
-      term_id: application.term_id,
-      transport_request_id: transportItem ? transportRequests[0].id : null,
-      invoice_category: 'course',
-      item_key: `application:${application.id}:${plan}`,
-      invoice_type: plan,
-      period_key: periodKey,
-      label: plan === 'monthly' ? '月度账单（课程 + 校车）' : '整学期账单（课程 + 校车 + 一次性费用）',
-      base_amount_cents: totalCents,
-      total_cents: totalCents,
-      status: 'unpaid',
-      due_on: dueOn,
-      payment_provider: 'quickpay',
-      payment_opened_at: now
-    })
-    .select('id')
-    .single()
-  if (invoiceError) throw invoiceError
-
-  await insertInvoiceItems(supabase, invoice.id, items)
-
-  await updateApplicationStatus({ applicationId, status: 'payment_open' })
-  return invoice
+  if(error) throw error
+  return data
 }
-
-export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = '管理员手动确认收款', reference = '' }) {
-  const supabase = await getSupabase()
-  const now = new Date().toISOString()
-
-  let invoiceQuery = supabase
-    .from('invoices')
-    .select('id, application_id, total_cents, paid_cents, status')
-  invoiceQuery = invoiceId ? invoiceQuery.eq('id', invoiceId) : invoiceQuery.eq('application_id', applicationId)
-  const { data: invoice, error: invoiceError } = await invoiceQuery.single()
-  if (invoiceError) throw invoiceError
-  if (invoice.status === 'paid') return invoice
-
-  const amountDue = Math.max(0, (invoice.total_cents || 0) - (invoice.paid_cents || 0))
-  if (amountDue <= 0) throw new Error('账单没有待确认金额')
-  const paymentAmount = Math.min(Number(amountCents || amountDue), amountDue)
-  if (paymentAmount <= 0) throw new Error('请输入有效收款金额')
-  const nextPaidCents = Math.min((invoice.paid_cents || 0) + paymentAmount, invoice.total_cents || 0)
-  const nextStatus = nextPaidCents >= (invoice.total_cents || 0) ? 'paid' : 'partial'
-
-  const { error: paymentError } = await supabase.from('payments').insert({
-    invoice_id: invoice.id,
-    provider,
-    amount_cents: paymentAmount,
-    note,
-    reference: reference || `manual-${invoice.id}-${Date.now()}`,
-    received_at: now
-  })
-  if (paymentError) throw paymentError
-
-  const { data: updatedInvoice, error: invoiceUpdateError } = await supabase
-    .from('invoices')
-    .update({
-      paid_cents: nextPaidCents,
-      status: nextStatus,
-      updated_at: now
-    })
-    .eq('id', invoice.id)
-    .select('id, application_id, total_cents, paid_cents, status')
-    .single()
-  if (invoiceUpdateError) throw invoiceUpdateError
-
-  return updatedInvoice
-}
-
 export async function updateInvoiceAdminFields({ invoiceId, label, totalCents, dueOn, periodKey, invoiceType, status }) {
   const supabase = await getSupabase()
   const payload = {
@@ -603,65 +472,32 @@ export async function updateInvoiceAdminFields({ invoiceId, label, totalCents, d
 }
 
 export async function finalizeEnrollmentForApplication({ applicationId }) {
-  const supabase = await getSupabase()
-
-  const { data: invoice, error: invoiceError } = await supabase
-    .from('invoices')
-    .select('id, total_cents, paid_cents, status')
-    .eq('application_id', applicationId)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .single()
-  if (invoiceError) throw invoiceError
-  if (invoice.status !== 'paid' && (invoice.paid_cents || 0) < (invoice.total_cents || 0)) {
-    throw new Error('Invoice 尚未付清，不能确认入班')
-  }
-
-  const { data: application, error: applicationError } = await supabase
-    .from('applications')
-    .select('id, student_id, term_id, application_course_choices(course_id, include_book_fee)')
-    .eq('id', applicationId)
-    .single()
-  if (applicationError) throw applicationError
-
-  const enrollmentRows = (application.application_course_choices || []).map((choice) => ({
-    application_id: application.id,
-    student_id: application.student_id,
-    course_id: choice.course_id,
-    term_id: application.term_id,
-    include_book_fee: Boolean(choice.include_book_fee),
-    status: 'active'
-  }))
-  if (enrollmentRows.length) {
-    const { error: enrollmentError } = await supabase
-      .from('enrollments')
-      .upsert(enrollmentRows, { onConflict: 'student_id,course_id,term_id', ignoreDuplicates: true })
-    if (enrollmentError) throw enrollmentError
-  }
-
-  await updateApplicationStatus({ applicationId, status: 'enrolled' })
-  return { applicationId, invoiceId: invoice.id }
+  const {data,error}=await (await getSupabase()).rpc('finalize_course_enrollment',{p_application_id:applicationId})
+  if(error) throw error
+  return data
 }
 
-async function insertInvoiceItems(supabase, invoiceId, items) {
-  const { error } = await supabase.from('invoice_items').insert(
-    items.map((item) => ({
-      invoice_id: invoiceId,
-      description: item.description,
-      amount_cents: item.amount_cents
-    }))
-  )
-  if (error) throw error
+export async function dropCourseApplication(applicationId) {
+  const {data,error}=await (await getSupabase()).rpc('drop_course_application',{p_application_id:applicationId})
+  if(error) throw error
+  return data
 }
 
-function transportInvoiceItem(request, plan) {
-  if (!request) return null
-  const amount = transportCharge(request, plan)
-  if (!amount) return null
-  return {
-    description: `${request.school_name || 'Transport'} ${plan === 'monthly' && transportPricing(request).monthly != null ? '月度校车费' : '学期校车费'}`,
-    amount_cents: Math.round(amount * 100)
-  }
+export async function previewCombinedInvoice({studentId,termId,applicationIds,transportIds,plan='preferred',month=null}) {
+  const {data,error}=await (await getSupabase()).rpc('preview_combined_invoice',{
+    p_student_id:studentId,p_term_id:termId,p_application_ids:applicationIds,p_transport_ids:transportIds,p_plan:plan,p_month:month
+  })
+  if(error) throw error
+  return data
+}
+
+export async function generateCombinedInvoice({studentId,termId,applicationIds,transportIds,plan,month,token,adjustments,dueOn,generationKey,notes=''}) {
+  const {data,error}=await (await getSupabase()).rpc('create_combined_invoice',{
+    p_student_id:studentId,p_term_id:termId,p_application_ids:applicationIds,p_transport_ids:transportIds,p_plan:plan,p_month:month,
+    p_expected_token:token,p_adjustments:adjustments,p_due_on:dueOn,p_generation_key:generationKey,p_notes:notes
+  })
+  if(error) throw error
+  return data
 }
 
 export async function getAuthState() {

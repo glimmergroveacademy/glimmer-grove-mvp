@@ -14,7 +14,7 @@ export async function POST(request) {
     if (!user) return Response.json({ error: '请先登录' }, { status: 401 })
     invoiceId = (await request.json()).invoiceId
     if (typeof invoiceId !== 'string') return Response.json({ error: 'Invoice required' }, { status: 400 })
-    const { data: invoice, error } = await db.from('invoices').select('*, applications(status)').eq('id', invoiceId).maybeSingle()
+    const { data: invoice, error } = await db.from('invoices').select('*, applications(status,dropped_at)').eq('id', invoiceId).maybeSingle()
     if (error) throw error
     let amount
     try {
@@ -48,7 +48,7 @@ export async function POST(request) {
     const session = await stripe.checkout.sessions.create({
       mode: 'payment', payment_method_types: ['card'],
       client_reference_id: invoice.id, expires_at: Number(reservation.split(':')[1]) + 2100,
-      line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: amount, product_data: { name: `School invoice ${invoice.id}` } } }],
+      line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: amount, product_data: { name: `School invoice ${invoice.invoice_number || invoice.id}` } } }],
       metadata: { invoiceId: invoice.id, parentId: user.id },
       success_url: `${siteUrl.replace(/\/$/, '')}/?payment=success`,
       cancel_url: `${siteUrl.replace(/\/$/, '')}/?payment=cancelled`
