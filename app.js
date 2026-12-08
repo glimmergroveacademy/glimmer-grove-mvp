@@ -6,8 +6,10 @@ import { createCourseComparator, compareCourseGrades } from './src/courseSorting
 import { transportPricing, transportCharge, resolveTransportDestination } from './src/transportPricing.js'
 import { transportWaitlistPositions, compareTransportRequests, transportRequestLabel } from './src/transportQueue.js'
 import { childApplicationPage } from './src/childApplicationList.js'
-import { invoiceAmountCents,combinedInvoiceTotal,demoCombinedInvoiceDraft } from './src/combinedInvoices.js'
+import { invoiceAmountCents,combinedInvoiceLines,combinedInvoiceTotal,demoCombinedInvoiceDraft } from './src/combinedInvoices.js'
+import { invoiceSchoolEin,invoiceSchoolAddress,validateInvoiceEnglish } from './src/invoiceLanguage.js'
 import { invoicePaper } from './src/invoiceTemplate.js'
+import { invoiceEmailDraft,invoiceEmailSender } from './src/invoiceEmail.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
@@ -56,6 +58,10 @@ import {
   dropCourseApplication,
   previewCombinedInvoice,
   generateCombinedInvoice,
+  invoiceGmailStatus,
+  connectInvoiceGmail,
+  createInvoiceEmailDraft,
+  downloadInvoicePdf,
   updateApplicationAdminNotes,
   updateApplicationStatus,
   withdrawParentRequest,
@@ -344,7 +350,7 @@ const applicationPaymentPreference = (app) => app.paymentPreference || app.notes
 const inferredPaymentPlan = (app) => {
   const invoice=S.invoices.find(item=>item.status!=='void' && (item.applicationId===app.id || item.applicationIds?.includes(app.id)))
   const tuition=invoice?.items?.find(item=>item.applicationId===app.id && item.source?.component==='tuition')
-  return tuition ? (tuition.billingPeriod==='整学期' ? 'semester' : 'monthly') : app.paymentPlan || (invoice?.item?.toLowerCase().includes('monthly') ? 'monthly' : '')
+  return tuition ? (String(tuition.source?.period_key || '').startsWith('full-semester') || ['整学期','Full Semester'].includes(tuition.billingPeriod) ? 'semester' : 'monthly') : app.paymentPlan || (invoice?.item?.toLowerCase().includes('monthly') ? 'monthly' : '')
 }
 const paymentPlanLabel = (app) => inferredPaymentPlan(app) === 'monthly' ? '月付' : inferredPaymentPlan(app) === 'semester' ? '整学期' : ''
 const courseEligibleGrades = (course = {}) => [...new Set((course.eligibleGrades || []).map(normalizeGradeLabel).filter(Boolean))]
@@ -1707,7 +1713,7 @@ function combinedBillingDrafts() {
       `<button class="button primary compact-action" data-combined-invoice="${group.key}">生成合并账单</button>`
     ]
   })
-  return `<section class="card table-card"><div class="section-title"><div><h2>合并账单草稿</h2><p>${groups.length} 组可合并项目 · 同一学生、同一学期合并，生成前可预览并调整首期月费和注册费</p></div></div>${table(rows, ['家长', '学生', '学期', '项目', '估算金额', '操作'])}</section>`
+  return `<section class="card table-card"><div class="section-title"><div><h2>合并账单草稿</h2><p>${groups.length} 组可合并项目 · 同一学生、同一学期合并，生成前可预览并调整所有项目名称和金额</p></div></div>${table(rows, ['家长', '学生', '学期', '项目', '估算金额', '操作'])}</section>`
 }
 
 function paymentGateCard() {
@@ -2495,7 +2501,69 @@ function invoiceModal(invoice) {
   const editAction = S.role === 'admin' && invoice.status!=='void'
     ? `<button class="button secondary" data-invoice-edit="${invoice.id}">编辑账单</button>`
     : ''
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>账单 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div>${invoicePaper(invoice,{zelleEmail:config.zelleRecipientEmail,schoolPhone:config.schoolPhone})}<div class="invoice-payment-actions no-print">${locked ? '<p class="tiny">此账单仅供查看历史记录。</p>' : paymentPanel(invoice.total,invoice.id)}</div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${editAction}${confirmAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div></div></div>`
+  let emailAction='',emailHint=''
+  if(S.role==='admin' && !['draft','void'].includes(invoice.status)) {
+    try {
+      const draft=invoiceEmailDraft(invoice)
+      emailAction=`<button class="button secondary" data-invoice-email="${invoice.id}" disabled>生成邮件草稿（附 PDF）</button>`
+      emailHint=`<div class="no-print invoice-email-hint"><p class="tiny">发件人：${invoiceEmailSender}<br>收件人：${escapeHtml(draft.to)}。只创建草稿，请到 Gmail 检查后发送。</p><p class="tiny" data-gmail-status role="status">正在检查 Gmail 连接…</p><div class="admin-actions"><button class="button secondary compact-action" data-gmail-connect hidden>连接学校 Gmail</button><button class="button secondary compact-action" data-gmail-refresh hidden>检查连接</button>${isProductionConnected ? `<button class="button secondary compact-action" data-invoice-pdf="${invoice.id}">下载 PDF</button>` : ''}</div><a data-gmail-result target="_blank" rel="noopener noreferrer" hidden>打开学校 Gmail 草稿箱</a></div>`
+    } catch(error){emailHint=`<p class="tiny no-print invoice-email-hint">${escapeHtml(error.message)}</p>`}
+  }
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>账单 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div>${invoicePaper(invoice,{zelleEmail:config.zelleRecipientEmail,schoolPhone:config.schoolPhone})}<div class="invoice-payment-actions no-print">${locked ? '<p class="tiny">此账单仅供查看历史记录。</p>' : paymentPanel(invoice.total,invoice.id)}</div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${editAction}${confirmAction}${emailAction}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div>${emailHint}</div></div>`
+}
+
+function bindInvoiceEmail() {
+  const modal=$('#modal'),draftButton=modal?.querySelector('[data-invoice-email]'),status=modal?.querySelector('[data-gmail-status]')
+  if(!draftButton || !status || draftButton.dataset.bound) return
+  draftButton.dataset.bound='true'
+  const connect=modal.querySelector('[data-gmail-connect]'),refresh=modal.querySelector('[data-gmail-refresh]'),resultLink=modal.querySelector('[data-gmail-result]')
+  const check=async()=>{
+    if(!isProductionConnected){status.textContent='演示模式不会连接 Gmail 或创建真实邮件草稿。';return}
+    refresh.hidden=false;refresh.disabled=true;draftButton.disabled=true
+    try {
+      const result=await invoiceGmailStatus()
+      if(!modal.isConnected) return
+      status.textContent=result.connected ? `已连接 ${invoiceEmailSender}` : result.configured ? '请先连接学校 Gmail，完成一次 Google 授权。' : '请先完成学校 Gmail 的一次性配置，再连接账号。'
+      connect.hidden=!result.configured;connect.textContent=result.connected ? '重新连接 Gmail' : '连接学校 Gmail';draftButton.disabled=!result.connected
+    } catch(error){status.textContent=error.message}
+    finally {refresh.disabled=false}
+  }
+  refresh.onclick=check
+  connect.onclick=async()=>{
+    if(connect.disabled) return
+    const popup=window.open('about:blank','_blank')
+    if(popup) popup.opener=null
+    connect.disabled=true
+    try {
+      const result=await connectInvoiceGmail(),url=new URL(result.url)
+      if(url.origin!=='https://accounts.google.com') throw new Error('Google 授权地址无效，请重试')
+      if(popup) popup.location.replace(url.href);else window.location.assign(url.href)
+      status.textContent='请在 Google 页面完成授权，返回后点击“检查连接”。'
+    } catch(error){popup?.close();status.textContent=error.message}
+    finally {connect.disabled=false}
+  }
+  draftButton.onclick=async()=>{
+    if(draftButton.disabled || !isProductionConnected) return
+    draftButton.disabled=true;status.textContent='正在生成 PDF 并创建 Gmail 草稿…'
+    try {
+      const result=await createInvoiceEmailDraft(draftButton.dataset.invoiceEmail)
+      status.textContent=result.created ? '邮件草稿已生成，已附上 PDF。请到学校 Gmail 检查后发送。' : '这张账单的草稿已经生成，未重复创建。请到学校 Gmail 查看。'
+      resultLink.href=result.url;resultLink.hidden=false
+    } catch(error){status.textContent=error.message;if(error.status===428) connect.hidden=false}
+    finally {draftButton.disabled=false}
+  }
+  const pdfButton=modal.querySelector('[data-invoice-pdf]')
+  if(pdfButton) pdfButton.onclick=async()=>{
+    if(pdfButton.disabled) return
+    pdfButton.disabled=true
+    try {
+      const blob=await downloadInvoicePdf(pdfButton.dataset.invoicePdf),url=URL.createObjectURL(blob),link=document.createElement('a')
+      const invoice=S.invoices.find(item=>item.id===pdfButton.dataset.invoicePdf)
+      link.href=url;link.download=`Invoice-${invoiceDisplayNumber(invoice)}.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
+    } catch(error){status.textContent=error.message}
+    finally {pdfButton.disabled=false}
+  }
+  void check()
 }
 
 function invoiceEditModal(invoice) {
@@ -3995,7 +4063,7 @@ async function openCombinedInvoicePreview(group,plan='preferred') {
   if(S.role!=='admin' || $('#combined-invoice-layer')) return
   const term=S.terms.find(item=>item.id===group.termId)
   const ctx={group,plan,month:(term?.starts_on || term?.startsOn || '').slice(0,7) || currentMonthKey(),
-    dueOn:new Date(Date.now()+7*86400000).toLocaleDateString('en-CA',{timeZone:'America/Chicago'}),notes:'',adjustments:{},generationKey:crypto.randomUUID(),loading:true,error:''}
+    dueOn:new Date(Date.now()+7*86400000).toLocaleDateString('en-CA',{timeZone:'America/Chicago'}),notes:'',showEin:false,adjustments:{},generationKey:crypto.randomUUID(),loading:true,error:''}
   S.combinedInvoicePreview=ctx
   document.body.insertAdjacentHTML('beforeend','<div class="modal-layer" id="combined-invoice-layer"></div>')
   await loadCombinedInvoicePreview(ctx)
@@ -4008,7 +4076,7 @@ async function loadCombinedInvoicePreview(ctx) {
     const draft=isProductionConnected ? await previewCombinedInvoice(combinedPreviewRequest(ctx)) : localCombinedInvoiceDraft(ctx.group,ctx.plan,ctx.month)
     if(S.combinedInvoicePreview!==ctx) return
     ctx.draft=draft;ctx.month=draft.month
-    ctx.adjustments=Object.fromEntries(Object.entries(ctx.adjustments).filter(([key])=>draft.lines.some(line=>line.key===key && line.editable)))
+    ctx.adjustments=Object.fromEntries(Object.entries(ctx.adjustments).filter(([key])=>draft.lines.some(line=>line.key===key)))
   } catch(error){ctx.error=error.message || '无法读取账单预览，请重试';ctx.previewError=true}
   finally {ctx.loading=false;if(S.combinedInvoicePreview===ctx) renderCombinedInvoicePreview(ctx)}
 }
@@ -4018,10 +4086,15 @@ function readCombinedInvoiceForm(ctx) {
   $$('[data-combined-amount]').forEach(input=>{
     const line=ctx.draft.lines.find(item=>item.key===input.dataset.combinedAmount)
     const value=invoiceAmountCents(input.value)
-    if(value!==line.amount_cents) adjustments[line.key]=value
+    const description=validateInvoiceEnglish($$('[data-combined-description]').find(input=>input.dataset.combinedDescription===line.key)?.value || '')
+    const change={}
+    if(value!==line.amount_cents) change.amount_cents=value
+    if(description!==line.description) change.description=description
+    if(Object.keys(change).length) adjustments[line.key]=change
   })
   combinedInvoiceTotal(ctx.draft,adjustments)
-  ctx.adjustments=adjustments;ctx.notes=$('#combined-invoice-notes')?.value || '';ctx.dueOn=$('#combined-invoice-due')?.value || ctx.dueOn
+  ctx.adjustments=adjustments;ctx.notes=validateInvoiceEnglish($('#combined-invoice-notes')?.value || '',{allowEmpty:true,maxLength:2000});ctx.dueOn=$('#combined-invoice-due')?.value || ctx.dueOn
+  ctx.showEin=Boolean($('#combined-invoice-show-ein')?.checked)
   return adjustments
 }
 
@@ -4029,10 +4102,10 @@ function renderCombinedInvoicePreview(ctx) {
   const layer=$('#combined-invoice-layer')
   if(!layer || S.combinedInvoicePreview!==ctx) return
   const draft=ctx.draft
-  const rows=(draft?.lines || []).map(line=>[escapeHtml(line.description),escapeHtml(line.billing_period),line.editable ? `<label class="invoice-amount-field"><span class="sr-only">${escapeHtml(line.description)}金额（美元）</span><input class="field-input" type="number" min="0" max="21474836.47" step="0.01" required data-combined-amount="${escapeHtml(line.key)}" value="${((ctx.adjustments[line.key] ?? line.amount_cents)/100).toFixed(2)}"></label>` : usd(line.amount_cents/100)])
-  layer.innerHTML=`<div class="modal invoice-preview-modal" role="dialog" aria-modal="true" aria-labelledby="combined-invoice-title"><div class="modal-head"><h2 id="combined-invoice-title">合并账单预览</h2><button class="icon-button" type="button" data-combined-close aria-label="关闭预览">×</button></div>${ctx.loading ? '<div class="modal-content"><p>正在读取费用与学生资料…</p></div>' : `<form class="modal-content auth-form" id="combined-invoice-form">${draft ? `<p><strong>${escapeHtml(draft.student.name)}</strong> · ${escapeHtml(gradeLabel(draft.student.grade))} · ${escapeHtml(draft.term.name)}</p><p class="muted">付款人：${escapeHtml(draft.parent.name || '')} · ${escapeHtml(draft.parent.email || '')}</p><div class="form-grid"><label>计费方式<select class="field-input" id="combined-invoice-plan">${[['preferred','按申请付款偏好'],['monthly','可月付项目按月，其他按学期'],['semester','所有项目按整学期']].map(([value,label])=>`<option value="${value}" ${ctx.plan===value ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label>首期月费账期<input class="field-input" type="month" id="combined-invoice-month" value="${escapeHtml(ctx.month)}" required></label></div>${table(rows,['收费项目','账期','金额（美元）'])}<p class="tiny">可调整首期月费和注册费；整学期学费和材料费使用已设置的费用。</p><div class="combined-invoice-total"><span>合计</span><strong data-combined-total>${usd(combinedInvoiceTotal(draft,ctx.adjustments)/100)}</strong></div><div class="form-grid"><label>付款截止日期<input class="field-input" type="date" id="combined-invoice-due" value="${escapeHtml(ctx.dueOn)}" required></label><label>账单备注<input class="field-input" id="combined-invoice-notes" value="${escapeHtml(ctx.notes)}" maxlength="2000" placeholder="选填"></label></div>` : ''}<p id="combined-invoice-error" role="alert">${escapeHtml(ctx.error || '')}</p><div class="modal-actions"><button type="button" class="button secondary" data-combined-close>取消</button><button type="button" class="button secondary" data-combined-reload>重新预览</button><button class="button primary" type="submit" ${!draft || ctx.previewError ? 'disabled' : ''}>确认生成账单</button></div></form>`}</div>`
+  const rows=(draft ? combinedInvoiceLines(draft,ctx.adjustments) : []).map(line=>[`<textarea class="field-input" aria-label="收费项目名称（英文）" rows="2" maxlength="500" required data-combined-description="${escapeHtml(line.key)}">${escapeHtml(line.description)}</textarea>`,escapeHtml(line.billing_period),`<label class="invoice-amount-field"><span class="sr-only">${escapeHtml(line.description)}金额（美元）</span><input class="field-input" type="number" min="0" max="21474836.47" step="0.01" required data-combined-amount="${escapeHtml(line.key)}" value="${(line.amount_cents/100).toFixed(2)}"></label>`])
+  layer.innerHTML=`<div class="modal invoice-preview-modal" role="dialog" aria-modal="true" aria-labelledby="combined-invoice-title"><div class="modal-head"><h2 id="combined-invoice-title">合并账单预览</h2><button class="icon-button" type="button" data-combined-close aria-label="关闭预览">×</button></div>${ctx.loading ? '<div class="modal-content"><p>正在读取费用与学生资料…</p></div>' : `<form class="modal-content auth-form" id="combined-invoice-form">${draft ? `<p><strong>${escapeHtml(draft.student.name)}</strong> · ${escapeHtml(gradeLabel(draft.student.grade))} · ${escapeHtml(draft.term.name)}</p><p class="muted">付款人：${escapeHtml(draft.parent.name || '')} · ${escapeHtml(draft.parent.email || '')}</p><div class="form-grid"><label>计费方式<select class="field-input" id="combined-invoice-plan">${[['preferred','按申请付款偏好'],['monthly','可月付项目按月，其他按学期'],['semester','所有项目按整学期']].map(([value,label])=>`<option value="${value}" ${ctx.plan===value ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label>首期月费账期<input class="field-input" type="month" id="combined-invoice-month" value="${escapeHtml(ctx.month)}" required></label></div>${table(rows,['收费项目','账期','金额（美元）'])}<p class="tiny">所有项目名称及金额均可调整；请用英文填写项目名称和账单备注。调整仅用于本张账单。</p><div class="combined-invoice-total"><span>合计</span><strong data-combined-total>${usd(combinedInvoiceTotal(draft,ctx.adjustments)/100)}</strong></div><div class="form-grid"><label>付款截止日期<input class="field-input" type="date" id="combined-invoice-due" value="${escapeHtml(ctx.dueOn)}" required></label><label>账单备注（英文）<input class="field-input" id="combined-invoice-notes" value="${escapeHtml(ctx.notes)}" maxlength="2000" placeholder="选填，请使用英文"></label></div><label class="checkbox-label"><input type="checkbox" id="combined-invoice-show-ein" ${ctx.showEin ? 'checked' : ''}> 显示 EIN</label>` : ''}<p id="combined-invoice-error" role="alert">${escapeHtml(ctx.error || '')}</p><div class="modal-actions"><button type="button" class="button secondary" data-combined-close>取消</button><button type="button" class="button secondary" data-combined-reload>重新预览</button><button class="button primary" type="submit" ${!draft || ctx.previewError ? 'disabled' : ''}>确认生成账单</button></div></form>`}</div>`
   layer.querySelectorAll('[data-combined-close]').forEach(button=>button.onclick=()=>{if(!ctx.generating){layer.remove();S.combinedInvoicePreview=null}})
-  layer.querySelectorAll('[data-combined-amount]').forEach(input=>input.oninput=()=>{
+  layer.querySelectorAll('[data-combined-amount],[data-combined-description]').forEach(input=>input.oninput=()=>{
     try {readCombinedInvoiceForm(ctx);$('[data-combined-total]').textContent=usd(combinedInvoiceTotal(ctx.draft,ctx.adjustments)/100);$('#combined-invoice-error').textContent=''}
     catch(error){$('#combined-invoice-error').textContent=error.message}
   })
@@ -4044,8 +4117,8 @@ function renderCombinedInvoicePreview(ctx) {
     if(ctx.generating || !ctx.draft || ctx.previewError || S.role!=='admin') return
     try {
       const adjustments=readCombinedInvoiceForm(ctx)
-      ctx.generating=true;layer.querySelectorAll('button,input,select').forEach(input=>input.disabled=true)
-      const result=isProductionConnected ? await generateCombinedInvoice({...combinedPreviewRequest(ctx),token:ctx.draft.preview_token,adjustments,dueOn:ctx.dueOn,generationKey:ctx.generationKey,notes:ctx.notes}) : saveDemoCombinedInvoice(ctx)
+      ctx.generating=true;layer.querySelectorAll('button,input,select,textarea').forEach(input=>input.disabled=true)
+      const result=isProductionConnected ? await generateCombinedInvoice({...combinedPreviewRequest(ctx),token:ctx.draft.preview_token,adjustments,dueOn:ctx.dueOn,generationKey:ctx.generationKey,notes:ctx.notes,showEin:ctx.showEin}) : saveDemoCombinedInvoice(ctx)
       if(isProductionConnected) {
         try {await refreshRemoteData()} catch {layer.remove();S.combinedInvoicePreview=null;toast(`账单 ${result.invoice_number} 已生成，请刷新查看`);return}
       }
@@ -4064,11 +4137,11 @@ function saveDemoCombinedInvoice(ctx) {
   const term=ctx.draft.term,prefix=`${term.year || term.name?.match(/\d{4}/)?.[0] || new Date().getFullYear()}${({spring:'S',summer:'U',fall:'F',winter:'W'})[String(term.season).toLowerCase()] || 'T'}`
   const sequence=Math.max(0,...S.invoices.filter(invoice=>invoice.number?.startsWith(prefix)).map(invoice=>Number(invoice.number.slice(prefix.length)) || 0))+1
   const number=prefix+String(sequence).padStart(4,'0'),id=crypto.randomUUID()
-  const lines=ctx.draft.lines.map(line=>({...line,amount_cents:ctx.adjustments[line.key] ?? line.amount_cents}))
+  const lines=combinedInvoiceLines(ctx.draft,ctx.adjustments)
   const invoice={id,number,generationKey:ctx.generationKey,termId:ctx.group.termId,studentId:ctx.group.studentId,parentId:ctx.group.parentId,
     parent:ctx.draft.parent.name,student:ctx.draft.student.name,studentGrade:ctx.draft.student.grade,parentEmail:ctx.draft.parent.email,parentPhone:ctx.draft.parent.phone,
     applicationId:ctx.group.apps[0]?.id || '',applicationIds:ctx.group.apps.map(app=>app.id),transportRequestIds:ctx.group.transports.map(request=>request.id),
-    snapshot:{...ctx.draft,lines,school:{name:'Glimmer Grove Academy',chinese_name:'拾光中文学校',phone:'512-200-5002',zelle:config.zelleRecipientEmail}},billingNotes:ctx.notes,
+    snapshot:{...ctx.draft,lines,show_ein:ctx.showEin,school:{name:'Glimmer Grove Academy',address:invoiceSchoolAddress,phone:'512-200-5002',zelle:config.zelleRecipientEmail,...(ctx.showEin ? {ein:invoiceSchoolEin} : {})}},billingNotes:ctx.notes,
     items:lines.map(line=>({description:line.description,amount:line.amount_cents/100,billingPeriod:line.billing_period,applicationId:line.source_kind==='application' ? line.source_id : '',transportRequestId:line.source_kind==='transport' ? line.source_id : '',source:line})),
     issuedOn:new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'}),due:ctx.dueOn,total:total/100,paid:0,status:total===0 ? 'paid' : 'unpaid',item:'合并账单',invoiceType:lines.some(line=>line.period_key===ctx.month) ? 'monthly' : 'semester',periodKey:ctx.month,periodLabel:ctx.draft.term.name}
   S.invoices.unshift(invoice)
@@ -4468,6 +4541,7 @@ function paymentPanel(total, invoiceId) {
 }
 
 function modalBind(course) {
+  bindInvoiceEmail()
   $$('[data-child-delete]').forEach(button => button.onclick = () => openChildDeletion(button.dataset.childDelete))
   bindEmergencyContactEditors()
   bindStudentFamilyContacts()

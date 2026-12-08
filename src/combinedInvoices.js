@@ -1,5 +1,6 @@
 import { coursePricing } from './coursePricing.js'
 import { transportPricing } from './transportPricing.js'
+import { invoiceEnglishText,validateInvoiceEnglish } from './invoiceLanguage.js'
 
 export function invoiceAmountCents(value) {
   const text=String(value ?? '').trim()
@@ -10,12 +11,22 @@ export function invoiceAmountCents(value) {
   return amount
 }
 
-export function combinedInvoiceTotal(draft,adjustments={}) {
-  for(const [key,amount] of Object.entries(adjustments)) {
-    if(!draft.lines.some(line=>line.key===key && line.editable)) throw new Error('只能调整首期月费和注册费')
-    if(!Number.isSafeInteger(amount) || amount<0) throw new Error('金额须为非负整数美分')
+export function combinedInvoiceLines(draft,adjustments={}) {
+  for(const [key,value] of Object.entries(adjustments)) {
+    if(!draft.lines.some(line=>line.key===key)) throw new Error('只能调整当前账单中的收费项目')
+    if(typeof value!=='number' && (!value || typeof value!=='object' || Array.isArray(value) || !Object.keys(value).length || Object.keys(value).some(key=>!['amount_cents','description'].includes(key)))) throw new Error('账单调整格式错误')
   }
-  const total=draft.lines.reduce((sum,line)=>sum+(adjustments[line.key] ?? line.amount_cents),0)
+  return draft.lines.map(line=>{
+    const value=adjustments[line.key]
+    const amount=typeof value==='number' ? value : value?.amount_cents ?? line.amount_cents
+    if(!Number.isSafeInteger(amount) || amount<0 || amount>2147483647) throw new Error('金额须为非负整数美分')
+    const description=validateInvoiceEnglish(value?.description ?? invoiceEnglishText(line.description))
+    return {...line,description,amount_cents:amount,original_description:line.original_description ?? line.description,original_amount_cents:line.original_amount_cents ?? line.amount_cents}
+  })
+}
+
+export function combinedInvoiceTotal(draft,adjustments={}) {
+  const total=combinedInvoiceLines(draft,adjustments).reduce((sum,line)=>sum+line.amount_cents,0)
   if(!Number.isSafeInteger(total) || total<0 || total>2147483647) throw new Error('账单总额超出允许范围')
   return total
 }
@@ -24,8 +35,8 @@ export function demoCombinedInvoiceDraft(group,{student,parent,term,courses,invo
   const lines=[]
   const add=(kind,id,component,period,description,amount,editable)=>lines.push({
     key:[kind,id,component,period].join(':'),source_kind:kind,source_id:id,component,period_key:period,
-    description,amount_cents:amount,original_amount_cents:amount,editable,
-    billing_period:kind==='registration' ? '一次性' : period.startsWith('full-semester') ? '整学期' : period
+    description:invoiceEnglishText(description),original_description:description,amount_cents:amount,original_amount_cents:amount,editable:true,
+    billing_period:kind==='registration' ? 'One-time' : period.startsWith('full-semester') ? 'Full Semester' : period
   })
   const period=month || (term.starts_on || term.startsOn || '').slice(0,7) || new Date().toISOString().slice(0,7)
   const months=Number(term.billing_months || term.billingMonths || 4.5)
@@ -44,7 +55,7 @@ export function demoCombinedInvoiceDraft(group,{student,parent,term,courses,invo
     const price=transportPricing(request),monthly=price.monthly!=null && plan!=='semester'
     add('transport',request.id,'transport',monthly ? period : 'full-semester',`${request.schoolName} ${monthly ? '首期校车月费' : '学期校车费'}`,Math.round((monthly ? price.monthly : price.semester)*100),monthly)
   }
-  const registrationBilled=invoices.some(invoice=>invoice.status!=='void' && invoice.studentId===student.id && invoice.termId===term.id && invoice.items?.some(item=>/注册费|registration fee/i.test(item.description)))
+  const registrationBilled=invoices.some(invoice=>invoice.status!=='void' && invoice.studentId===student.id && invoice.termId===term.id && invoice.items?.some(item=>item.source?.component==='registration' || /注册费|registration fee/i.test(item.description)))
   if(group.apps.length && !registrationBilled) {
     add('registration',student.id,'registration',`full-semester:${term.id}`,'注册费',5000,true)
     lines.unshift(lines.pop())

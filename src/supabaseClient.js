@@ -491,10 +491,10 @@ export async function previewCombinedInvoice({studentId,termId,applicationIds,tr
   return data
 }
 
-export async function generateCombinedInvoice({studentId,termId,applicationIds,transportIds,plan,month,token,adjustments,dueOn,generationKey,notes=''}) {
-  const {data,error}=await (await getSupabase()).rpc('create_combined_invoice',{
+export async function generateCombinedInvoice({studentId,termId,applicationIds,transportIds,plan,month,token,adjustments,dueOn,generationKey,notes='',showEin=false}) {
+  const {data,error}=await (await getSupabase()).rpc('create_customized_invoice',{
     p_student_id:studentId,p_term_id:termId,p_application_ids:applicationIds,p_transport_ids:transportIds,p_plan:plan,p_month:month,
-    p_expected_token:token,p_adjustments:adjustments,p_due_on:dueOn,p_generation_key:generationKey,p_notes:notes
+    p_expected_token:token,p_adjustments:adjustments,p_due_on:dueOn,p_generation_key:generationKey,p_notes:notes,p_show_ein:showEin
   })
   if(error) throw error
   return data
@@ -506,6 +506,24 @@ export async function getAuthState() {
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
   return { user: data.session?.user || null, session: data.session || null }
+}
+
+async function invoiceEmailRequest(path='/api/invoice-email',payload) {
+  const {session}=await getAuthState()
+  if(!session?.access_token) throw new Error('请先登录管理员账号')
+  const response=await fetch(path,{method:payload ? 'POST' : 'GET',headers:{Authorization:`Bearer ${session.access_token}`,...(payload ? {'Content-Type':'application/json'} : {})},...(payload ? {body:JSON.stringify(payload)} : {})})
+  if(!response.ok) {
+    const result=await response.json().catch(()=>({}))
+    throw Object.assign(new Error(result.error || '账单邮件服务暂时不可用，请稍后重试'),{status:response.status})
+  }
+  return response
+}
+export const invoiceGmailStatus=async()=>(await invoiceEmailRequest()).json()
+export const connectInvoiceGmail=async()=>(await invoiceEmailRequest('/api/invoice-email/gmail/start',{})).json()
+export const createInvoiceEmailDraft=async invoiceId=>(await invoiceEmailRequest('/api/invoice-email',{action:'draft',invoiceId})).json()
+export async function downloadInvoicePdf(invoiceId) {
+  const response=await invoiceEmailRequest('/api/invoice-email',{action:'pdf',invoiceId})
+  return response.blob()
 }
 
 export async function ensureCurrentUserProfile(user) {

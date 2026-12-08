@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { invoiceAmountCents,combinedInvoiceTotal,demoCombinedInvoiceDraft } from '../src/combinedInvoices.js'
+import { invoiceAmountCents,combinedInvoiceLines,combinedInvoiceTotal,demoCombinedInvoiceDraft } from '../src/combinedInvoices.js'
 import { invoicePaper } from '../src/invoiceTemplate.js'
 
 test('Sample mixed invoice: half first month, semester classes and bus, waived registration sum to $1,600',()=>{
@@ -12,28 +12,40 @@ test('Sample mixed invoice: half first month, semester classes and bus, waived r
   const monthly=draft.lines.find(line=>line.source_id==='app-chinese'),registration=draft.lines.find(line=>line.source_kind==='registration')
   const changes={[monthly.key]:invoiceAmountCents('210'),[registration.key]:0}
   assert.equal(combinedInvoiceTotal(draft,changes),160000)
-  assert.equal(monthly.billing_period,'2026-08');assert.equal(draft.lines.find(line=>line.source_id==='app-math').billing_period,'整学期')
+  assert.equal(monthly.billing_period,'2026-08');assert.equal(draft.lines.find(line=>line.source_id==='app-math').billing_period,'Full Semester')
   const later=demoCombinedInvoiceDraft(group,{...args,invoices:[{studentId:'student',termId:'term',status:'unpaid',items:[{description:'注册费',amount:0}]}]})
   assert.equal(later.lines.some(line=>line.source_kind==='registration'),false,'waived registration is still recorded once per student/term')
+  const renamed=demoCombinedInvoiceDraft(group,{...args,invoices:[{studentId:'student',termId:'term',status:'paid',items:[{description:'Enrollment Charge Waived',amount:0,source:{component:'registration'}}]}]})
+  assert.equal(renamed.lines.some(line=>line.source_kind==='registration'),false,'renaming a waived fee cannot charge registration again')
   const otherTerm=demoCombinedInvoiceDraft(group,{...args,invoices:[{studentId:'student',termId:'old',status:'paid',items:[{description:'注册费',amount:50}]}]})
   assert.equal(otherTerm.lines.some(line=>line.source_kind==='registration'),true)
 })
 
-test('Invoice adjustments use integer cents; malformed input and fixed tuition changes are rejected',()=>{
+test('All invoice charges and English names can be edited without changing source rates',()=>{
   assert.equal(invoiceAmountCents('0'),0);assert.equal(invoiceAmountCents('123.40'),12340)
   for(const input of ['-1','1.001','1e3','NaN','','21474836.48']) assert.throws(()=>invoiceAmountCents(input))
   const draft={lines:[{key:'fixed',amount_cents:12345,editable:false},{key:'monthly',amount_cents:42000,editable:true}]}
-  assert.throws(()=>combinedInvoiceTotal(draft,{fixed:0}),/只能调整/)
+  assert.equal(combinedInvoiceTotal(draft,{fixed:0}),42000)
+  assert.throws(()=>combinedInvoiceTotal(draft,{unknown:0}),/只能调整/)
   assert.throws(()=>combinedInvoiceTotal(draft,{monthly:0.1}),/整数美分/)
   assert.equal(combinedInvoiceTotal(draft,{monthly:21000}),33345)
+  const lines=combinedInvoiceLines(draft,{fixed:{amount_cents:10000,description:'Adjusted Semester Tuition'}})
+  assert.equal(lines[0].amount_cents,10000);assert.equal(lines[0].description,'Adjusted Semester Tuition');assert.equal(lines[0].original_amount_cents,12345)
+  assert.equal(draft.lines[0].amount_cents,12345)
+  for(const change of [{description:'中文学费'},{description:'  '},{amount_cents:-1},{amount_cents:1.5},{source_id:'other'},{}]) assert.throws(()=>combinedInvoiceLines(draft,{fixed:change}))
 })
 
 test('Printable invoice escapes personal text, shows per-line periods, reconciles adjustments and preserves contact snapshots',()=>{
   const base={id:'id',number:'2026F0007',student:'Changed name',total:1600,paid:100,status:'partial',due:'2026-08-20',issuedOn:'2026-08-11',
-    snapshot:{student:{name:'示例 <学生>',grade:'Grade 1'},parent:{email:'original@example.test',phone:'555'}},items:[{description:'中文 <月费>',billingPeriod:'2026-08',amount:210},{description:'课程与校车',billingPeriod:'整学期',amount:1390}]}
+    snapshot:{student:{name:'Alex <Student>',grade:'一年级'},parent:{email:'original@example.test',phone:'555'}},items:[{description:'Chinese <Monthly Tuition>',billingPeriod:'2026-08',amount:210},{description:'Courses and Transportation',billingPeriod:'整学期',amount:1390}]}
   const html=invoicePaper(base)
-  assert.ok(html.includes('2026F0007'));assert.ok(html.includes('示例 &lt;学生&gt;'));assert.ok(html.includes('original@example.test'))
-  assert.equal(html.includes('Changed name'),false);assert.ok(html.includes('2026-08'));assert.ok(html.includes('整学期'));assert.ok(html.includes('$1,500.00'))
-  assert.ok(invoicePaper({...base,total:1500}).includes('折扣、抵扣及其他调整'))
-  assert.ok(invoicePaper({...base,status:'void'}).includes('待付金额 / Total Due</th><td>$0.00'))
+  assert.ok(html.includes('2026F0007'));assert.ok(html.includes('Alex &lt;Student&gt;'));assert.ok(html.includes('original@example.test'))
+  assert.equal(html.includes('Changed name'),false);assert.ok(html.includes('2026-08'));assert.ok(html.includes('Full Semester'));assert.ok(html.includes('$1,500.00'))
+  assert.equal(/[\u3400-\u9fff]/u.test(html),false);assert.ok(html.includes('Grade 1'));assert.ok(html.includes('Partially Paid'))
+  assert.ok(invoicePaper({...base,total:1500}).includes('Discounts, Credits and Other Adjustments'))
+  assert.ok(invoicePaper({...base,status:'void'}).includes('Total Due</th><td>$0.00'))
+  assert.equal(html.includes('EIN:'),false)
+  const withEin=invoicePaper({...base,snapshot:{...base.snapshot,show_ein:true,school:{ein:'42-4044860'}}})
+  assert.match(withEin,/<h2>INVOICE<\/h2><p class="invoice-ein">EIN: 42-4044860<\/p>/)
+  assert.equal(invoicePaper({...base,snapshot:{...base.snapshot,show_ein:false,school:{ein:'42-4044860'}}}).includes('42-4044860'),false)
 })
