@@ -55,6 +55,19 @@ test('Gmail creates an unsent PDF draft using saved billing details and reuses i
   assert.equal([...db.records.values()][0].status,'ready')
   await createInvoiceGmailDraft({...options,invoice:{...invoice,total:270}})
   assert.equal(requests.length,2,'a changed bill has a separate version; existing Gmail drafts are never overwritten')
+  await createInvoiceGmailDraft({...options,invoice:{...invoice,paid:260,status:'paid'}})
+  assert.equal(requests.length,3,'payment creates a new paid copy without reusing the unpaid draft')
+  assert.equal(pdfs[2].status,'paid');assert.equal(pdfs[2].paid,260);assert.equal(pdfs[2].number,invoice.number)
+  const paidMime=Buffer.from(JSON.parse(requests[2].request.body).message.raw,'base64url').toString('utf8')
+  const paidBody=paidMime.split('Content-Transfer-Encoding: base64\r\n\r\n')[1].split('\r\n--')[0].replace(/\r\n/g,'')
+  assert.match(Buffer.from(paidBody,'base64').toString('utf8'),/Amount Due: \$0.00/)
+  const requestId='00000000-0000-0000-0000-000000000099'
+  await createInvoiceGmailDraft({...options,requestId})
+  await createInvoiceGmailDraft({...options,requestId})
+  assert.equal(requests.length,4,'one explicit new draft request creates one copy, network retries reuse it')
+  await createInvoiceGmailDraft({...options,requestId:'00000000-0000-0000-0000-000000000098'})
+  assert.equal(requests.length,5,'a second deliberate request can create another draft of an unchanged invoice')
+  await assert.rejects(createInvoiceGmailDraft({...options,requestId:'invalid'}),/请求标识/)
 })
 test('Uncertain Gmail responses are recovered by Message-ID without another draft POST',async()=>{
   const db=fakeDb();let posts=0,lookups=0

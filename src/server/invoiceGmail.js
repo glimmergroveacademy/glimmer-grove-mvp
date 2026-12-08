@@ -2,7 +2,7 @@ import { OAuth2Client } from 'google-auth-library'
 import { randomBytes,createCipheriv,createDecipheriv,hkdfSync,createHash,timingSafeEqual } from 'node:crypto'
 import { billingClients,authenticatedUser } from './billing.js'
 import { invoiceEmailDraft,invoiceEmailSender } from '../invoiceEmail.js'
-import { invoicePdf,emailInvoiceModel } from './invoicePdf.js'
+import { invoicePdf,invoicePdfVersion } from './invoicePdf.js'
 
 export const gmailCookie='gg_gmail_oauth'
 export const gmailDraftsUrl=`https://mail.google.com/mail/?authuser=${encodeURIComponent(invoiceEmailSender)}#drafts`
@@ -87,23 +87,23 @@ export function invoiceMime({draft,pdf,filename,messageId}) {
 }
 export async function loadEmailInvoice(db,invoiceId) {
   if(typeof invoiceId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invoiceId)) throw mailError('账单编号无效')
-  const {data,error}=await db.from('invoices').select('*,invoice_items(*),parent:profiles!invoices_parent_id_fkey(full_name,email,phone),students(full_name,grade)').eq('id',invoiceId).maybeSingle()
+  const {data,error}=await db.from('invoice_versions').select('document,version_number,created_at').eq('invoice_id',invoiceId).order('version_number',{ascending:false}).limit(1).maybeSingle()
   if(error) throw mailError('暂时无法读取账单，请重试',503)
   if(!data) throw mailError('找不到这张账单',404)
-  if(['draft','void'].includes(data.status)) throw mailError('请先生成有效账单，再起草邮件')
-  data.invoice_items?.sort((a,b)=>String(a.id).localeCompare(String(b.id)))
-  return emailInvoiceModel(data)
+  if(['draft','void'].includes(data.document.status)) throw mailError('请先生成有效账单，再起草邮件')
+  return {...data.document,versionNumber:data.version_number,versionCreatedAt:data.created_at}
 }
-export async function createInvoiceGmailDraft({db,user,invoice,config,fetcher=fetch,pdfRenderer=invoicePdf,accessToken}) {
+export async function createInvoiceGmailDraft({db,user,invoice,config,fetcher=fetch,pdfRenderer=invoicePdf,accessToken,requestId=null}) {
+  if(requestId!==null && (typeof requestId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId))) throw mailError('邮件草稿请求标识无效')
   let draft
   try {draft=invoiceEmailDraft(invoice)} catch(error){throw mailError(error.message)}
-  const fingerprint=createHash('sha256').update(JSON.stringify(invoice)).digest('hex')
+  const fingerprint=createHash('sha256').update(JSON.stringify({template:invoicePdfVersion,invoice,requestId})).digest('hex')
   const messageId=`gg.invoice.${invoice.id}.${fingerprint.slice(0,24)}@mail.gmail.com`
   const key={invoice_id:invoice.id,fingerprint}
   const find=()=>db.from('invoice_gmail_drafts').select('*').match(key).maybeSingle()
   let {data:existing,error:readError}=await find()
   if(readError) throw mailError('Gmail 数据库尚未更新或暂时不可用',503)
-  if(existing?.status==='ready') return {created:false,url:gmailDraftsUrl}
+  if(existing?.status==='ready') return {created:false,url:gmailDraftsUrl,revision:invoice.revision || 1}
   if(!accessToken) {
     const connection=await gmailConnection(db)
     if(!connection) throw mailError('请先连接学校 Gmail',428)
@@ -127,13 +127,13 @@ export async function createInvoiceGmailDraft({db,user,invoice,config,fetcher=fe
     if(!found) throw mailError('上次创建结果尚未确认，请先检查学校 Gmail 草稿箱，避免重复创建',409)
     const {error}=await db.from('invoice_gmail_drafts').update({status:'ready',draft_id:found.id}).match(key)
     if(error) throw mailError('草稿已在 Gmail 中，网站记录尚未更新，请到草稿箱查看',503)
-    return {created:false,url:gmailDraftsUrl}
+    return {created:false,url:gmailDraftsUrl,revision:invoice.revision || 1}
   }
   // Finish PDF generation before reserving or calling Google. Local rendering
   // failures therefore leave no stuck reservation and no external draft.
   const pdf=await pdfRenderer(invoice)
-  const raw=Buffer.from(invoiceMime({draft,pdf,filename:`Invoice-${invoice.number || invoice.id}.pdf`,messageId})).toString('base64url')
-  const {error:claimError}=await db.from('invoice_gmail_drafts').insert({...key,message_id:messageId,status:'creating',created_by:user.id})
+  const raw=Buffer.from(invoiceMime({draft,pdf,filename:`Invoice-${invoice.number || invoice.id}${invoice.versionNumber?'-v'+invoice.versionNumber:''}.pdf`,messageId})).toString('base64url')
+  const {error:claimError}=await db.from('invoice_gmail_drafts').insert({...key,message_id:messageId,status:'creating',created_by:user.id,invoice_revision:invoice.revision || 1})
   if(claimError) {
     if(claimError.code==='23505') throw mailError('这张账单的草稿正在生成，请稍后重试',409)
     throw mailError('暂时无法保存草稿记录，请重试',503)
@@ -151,7 +151,7 @@ export async function createInvoiceGmailDraft({db,user,invoice,config,fetcher=fe
     if(!saved.id) throw new Error('Missing draft id')
     const {error}=await db.from('invoice_gmail_drafts').update({status:'ready',draft_id:saved.id}).match(key)
     if(error) throw new Error('Could not save Google result')
-    return {created:true,url:gmailDraftsUrl}
+    return {created:true,url:gmailDraftsUrl,revision:invoice.revision || 1}
   } catch(error) {
     if(error.status) throw error
     await db.from('invoice_gmail_drafts').update({status:'uncertain'}).match(key)

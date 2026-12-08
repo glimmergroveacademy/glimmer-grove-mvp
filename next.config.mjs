@@ -3,7 +3,7 @@ const nextConfig = {
   distDir: process.env.NEXT_PUBLIC_DEFAULT_ROLE === 'admin' ? '.next-admin' : '.next',
   agentRules: false,
   serverExternalPackages: ['pdfkit'],
-  outputFileTracingIncludes: {'/api/invoice-email': ['./assets/fonts/*']},
+  outputFileTracingIncludes: {'/api/invoice-email': ['./assets/fonts/*','./public/glimmerlogo.png'],'/api/invoice-versions':['./assets/fonts/*','./public/glimmerlogo.png']},
 };
 
 export default nextConfig;

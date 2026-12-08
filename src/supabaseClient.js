@@ -5,6 +5,7 @@ import { parentViewData } from './portalRoles.js'
 import { parentProfileValues } from './parentProfile.js'
 import { validateHomeworkFiles, validateHomeworkDetails } from './homework.js'
 import { validateEmergencyContacts, studentEmergencyContacts } from './emergencyContacts.js'
+import { mapInvoiceVersion,latestPublishedInvoices } from './invoiceVersions.js'
 
 let client
 
@@ -44,6 +45,16 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('teacher_weekly_updates').select('id,course_id,teacher_id,title,due_on,homework,week_key,published_at,teacher_homework_files(id,file_name,mime_type,size_bytes,status)').eq('status','published').is('deleted_at',null).order('published_at',{ascending:false})
   ])
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
+  if(role==='parent') {
+    const {data:versions,error}=await supabase.rpc('my_invoice_versions')
+    if(error) throw new Error('暂时无法读取已公开账单，请刷新重试')
+    data.invoiceVersions=(versions || []).map(mapInvoiceVersion)
+    data.invoices=latestPublishedInvoices(data.invoiceVersions).map(document=>({id:document.id,parent_id:document.parentId,student_id:document.studentId,version_document:document}))
+  } else if(role==='admin') {
+    const {data:versions,error}=await supabase.from('invoice_versions').select('id,invoice_id,version_number,is_published,published_at,created_at,total_cents,payment_status').order('version_number',{ascending:false})
+    if(error) throw new Error('暂时无法读取账单版本，请刷新重试')
+    data.invoiceVersions=(versions || []).map(mapInvoiceVersion)
+  }
   data.messageError = portalMessageError || courseMessageError ? '通知暂时无法读取，请刷新重试。' : ''
   data.homework = homeworkResult.data || []
   data.homeworkError = homeworkResult.error ? '作业暂时无法读取，请刷新后重试' : ''
@@ -449,25 +460,9 @@ export async function confirmManualPaymentForApplication({ applicationId, invoic
   if(error) throw error
   return data
 }
-export async function updateInvoiceAdminFields({ invoiceId, label, totalCents, dueOn, periodKey, invoiceType, status }) {
-  const supabase = await getSupabase()
-  const payload = {
-    label,
-    base_amount_cents: totalCents,
-    total_cents: totalCents,
-    due_on: dueOn || null,
-    period_key: periodKey,
-    invoice_type: invoiceType,
-    status,
-    updated_at: new Date().toISOString()
-  }
-  const { data, error } = await supabase
-    .from('invoices')
-    .update(payload)
-    .eq('id', invoiceId)
-    .select('id, label, total_cents, paid_cents, status, due_on, period_key, invoice_type')
-    .single()
-  if (error) throw error
+export async function reviseInvoice({invoiceId,revision,rows,label,dueOn,notes,showEin,requestId}) {
+  const {data,error}=await (await getSupabase()).rpc('revise_school_invoice',{p_invoice_id:invoiceId,p_expected_revision:revision,p_rows:rows,p_label:label,p_due_on:dueOn || null,p_notes:notes,p_show_ein:showEin,p_request_id:requestId})
+  if(error) throw error
   return data
 }
 
@@ -491,10 +486,10 @@ export async function previewCombinedInvoice({studentId,termId,applicationIds,tr
   return data
 }
 
-export async function generateCombinedInvoice({studentId,termId,applicationIds,transportIds,plan,month,token,adjustments,dueOn,generationKey,notes='',showEin=false}) {
-  const {data,error}=await (await getSupabase()).rpc('create_customized_invoice',{
+export async function generateCombinedInvoice({studentId,termId,applicationIds,transportIds,plan,month,token,adjustments,dueOn,generationKey,notes='',showEin=false,excludedKeys=[],extraLines=[]}) {
+  const {data,error}=await (await getSupabase()).rpc('create_itemized_invoice',{
     p_student_id:studentId,p_term_id:termId,p_application_ids:applicationIds,p_transport_ids:transportIds,p_plan:plan,p_month:month,
-    p_expected_token:token,p_adjustments:adjustments,p_due_on:dueOn,p_generation_key:generationKey,p_notes:notes,p_show_ein:showEin
+    p_expected_token:token,p_adjustments:adjustments,p_due_on:dueOn,p_generation_key:generationKey,p_notes:notes,p_show_ein:showEin,p_excluded_keys:excludedKeys,p_extra_lines:extraLines
   })
   if(error) throw error
   return data
@@ -520,10 +515,23 @@ async function invoiceEmailRequest(path='/api/invoice-email',payload) {
 }
 export const invoiceGmailStatus=async()=>(await invoiceEmailRequest()).json()
 export const connectInvoiceGmail=async()=>(await invoiceEmailRequest('/api/invoice-email/gmail/start',{})).json()
-export const createInvoiceEmailDraft=async invoiceId=>(await invoiceEmailRequest('/api/invoice-email',{action:'draft',invoiceId})).json()
+export const createInvoiceEmailDraft=async(invoiceId,requestId)=>(await invoiceEmailRequest('/api/invoice-email',{action:'draft',invoiceId,requestId})).json()
 export async function downloadInvoicePdf(invoiceId) {
   const response=await invoiceEmailRequest('/api/invoice-email',{action:'pdf',invoiceId})
   return response.blob()
+}
+export async function downloadInvoiceVersionPdf(versionId) {
+  return (await invoiceEmailRequest('/api/invoice-versions',{versionId})).blob()
+}
+export async function readInvoiceVersion(versionId) {
+  const {data,error}=await (await getSupabase()).from('invoice_versions').select('*').eq('id',versionId).single()
+  if(error) throw new Error('此账单版本未公开，或你无权访问')
+  return mapInvoiceVersion(data)
+}
+export async function setInvoiceVersionVisibility(versionId,visible) {
+  const {data,error}=await (await getSupabase()).rpc('set_invoice_version_visibility',{p_version_id:versionId,p_visible:visible})
+  if(error) throw error
+  return data
 }
 
 export async function ensureCurrentUserProfile(user) {

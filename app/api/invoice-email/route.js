@@ -16,7 +16,7 @@ export async function GET(request) {
 export async function POST(request) {
   try {
     const {db,user}=await requireInvoiceAdmin(request)
-    const {invoiceId,action}=await request.json()
+    const {invoiceId,action,requestId=null}=await request.json()
     const invoice=await loadEmailInvoice(db,invoiceId)
     if(action==='pdf') {
       const pdf=await invoicePdf(invoice),filename=`Invoice-${invoice.number || invoice.id}.pdf`.replace(/[^a-zA-Z0-9_.-]/g,'_')
@@ -25,6 +25,6 @@ export async function POST(request) {
     if(action!=='draft') throw mailError('请选择生成草稿或下载 PDF')
     const config=gmailConfig()
     if(!config) throw mailError('请先配置 Google 授权，再连接学校 Gmail',503)
-    return json(await createInvoiceGmailDraft({db,user,invoice,config}))
+    return json(await createInvoiceGmailDraft({db,user,invoice,config,requestId}))
   } catch(error){return json({error:error.status ? error.message : '账单邮件处理失败，请稍后重试'},error.status || 503)}
 }

@@ -2,6 +2,7 @@ export const invoiceSchoolEin='42-4044860'
 export const invoiceSchoolAddress='17251 Great Oaks Dr, Unit C, Round Rock, TX 78681'
 
 export const hasInvoiceChinese = value => /[\u3400-\u9fff]/u.test(String(value || ''))
+export const invoiceVisibleItems = invoice => (invoice.items || []).filter(item=>item.source?.excluded!==true)
 
 export function invoiceEnglishText(value,fallback='Course Charge') {
   let text=String(value ?? '')

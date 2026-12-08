@@ -11,22 +11,32 @@ export function invoiceAmountCents(value) {
   return amount
 }
 
-export function combinedInvoiceLines(draft,adjustments={}) {
+export function combinedInvoiceLines(draft,adjustments={},excludedKeys=[],extraLines=[]) {
+  if(!Array.isArray(excludedKeys) || excludedKeys.length>300 || new Set(excludedKeys).size!==excludedKeys.length || excludedKeys.some(key=>!draft.lines.some(line=>line.key===key))) throw new Error('移除的收费项目无效，请重新预览')
+  if(!Array.isArray(extraLines) || extraLines.length>100 || extraLines.some(line=>!line || typeof line!=='object') || new Set(extraLines.map(line=>String(line.id).toLowerCase())).size!==extraLines.length) throw new Error('新增收费项目无效或重复，最多 100 项')
   for(const [key,value] of Object.entries(adjustments)) {
     if(!draft.lines.some(line=>line.key===key)) throw new Error('只能调整当前账单中的收费项目')
     if(typeof value!=='number' && (!value || typeof value!=='object' || Array.isArray(value) || !Object.keys(value).length || Object.keys(value).some(key=>!['amount_cents','description'].includes(key)))) throw new Error('账单调整格式错误')
   }
-  return draft.lines.map(line=>{
+  const lines=draft.lines.map(line=>{
     const value=adjustments[line.key]
     const amount=typeof value==='number' ? value : value?.amount_cents ?? line.amount_cents
     if(!Number.isSafeInteger(amount) || amount<0 || amount>2147483647) throw new Error('金额须为非负整数美分')
     const description=validateInvoiceEnglish(value?.description ?? invoiceEnglishText(line.description))
-    return {...line,description,amount_cents:amount,original_description:line.original_description ?? line.description,original_amount_cents:line.original_amount_cents ?? line.amount_cents}
+    const excluded=excludedKeys.includes(line.key)
+    return {...line,description,amount_cents:excluded ? 0 : amount,retained_amount_cents:amount,excluded,original_description:line.original_description ?? line.description,original_amount_cents:line.original_amount_cents ?? line.amount_cents}
   })
+  for(const item of extraLines) {
+    if(!item || typeof item!=='object' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id) || Object.keys(item).some(key=>!['id','description','billing_period','amount_cents'].includes(key))) throw new Error('新增收费项目格式错误')
+    if(!Number.isSafeInteger(item.amount_cents) || item.amount_cents<0 || item.amount_cents>2147483647) throw new Error('金额须为非负整数美分')
+    const description=validateInvoiceEnglish(item.description),period=validateInvoiceEnglish(item.billing_period,{maxLength:80})
+    lines.push({key:`custom:${item.id}`,source_kind:'custom',source_id:item.id,component:'custom',period_key:'one-time',description,billing_period:period,amount_cents:item.amount_cents,original_description:description,original_amount_cents:item.amount_cents,editable:true,excluded:false})
+  }
+  return lines
 }
 
-export function combinedInvoiceTotal(draft,adjustments={}) {
-  const total=combinedInvoiceLines(draft,adjustments).reduce((sum,line)=>sum+line.amount_cents,0)
+export function combinedInvoiceTotal(draft,adjustments={},excludedKeys=[],extraLines=[]) {
+  const total=combinedInvoiceLines(draft,adjustments,excludedKeys,extraLines).reduce((sum,line)=>sum+line.amount_cents,0)
   if(!Number.isSafeInteger(total) || total<0 || total>2147483647) throw new Error('账单总额超出允许范围')
   return total
 }

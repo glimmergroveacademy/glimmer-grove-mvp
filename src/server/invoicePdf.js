@@ -1,8 +1,9 @@
 import PDFDocument from 'pdfkit'
 import path from 'node:path'
-import { invoiceEnglishText,invoiceEnglishGrade,invoiceEnglishStatus,invoiceSchoolAddress } from '../invoiceLanguage.js'
+import { invoiceEnglishText,invoiceEnglishGrade,invoiceEnglishStatus,invoiceSchoolAddress,invoiceVisibleItems } from '../invoiceLanguage.js'
 
 const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value)
+export const invoicePdfVersion='school-watermark-v1'
 
 // The email attachment and PDF download share this renderer and saved invoice
 // data. No amounts, recipient addresses or HTML are accepted from the browser.
@@ -10,6 +11,12 @@ export async function invoicePdf(invoice) {
   const font=path.join(process.cwd(),'assets/fonts/NotoSansCJKsc-Regular.otf')
   const doc=new PDFDocument({size:'LETTER',margin:40,font,info:{Title:`Invoice ${invoice.number || invoice.id}`,Author:'Glimmer Grove Academy'}})
   const chunks=[],result=new Promise((resolve,reject)=>{doc.on('data',chunk=>chunks.push(chunk));doc.on('end',()=>resolve(Buffer.concat(chunks)));doc.on('error',reject)})
+  const watermark=()=>{
+    const {x,y}=doc
+    doc.save().opacity(.075).image(path.join(process.cwd(),'public/glimmerlogo.png'),56,146,{fit:[500,500],align:'center',valign:'center'}).restore()
+    doc.x=x;doc.y=y
+  }
+  watermark();doc.on('pageAdded',watermark)
   const snapshot=invoice.snapshot || {},student=snapshot.student || {},parent=snapshot.parent || {},school=snapshot.school || {}
   const number=invoice.number || invoice.id,name=student.name || invoice.student || '',total=invoice.total || 0,paid=invoice.paid || 0
   const left=40,right=572,width=532,bottom=740,green='#29521d'
@@ -25,7 +32,7 @@ export async function invoicePdf(invoice) {
     const text=String(value || 'Not provided'),height=Math.max(18,doc.heightOfString(text,{width:365})+5)
     room(height);doc.fillColor('#26372b').text(label,left,y,{width:140});doc.text(text,190,y,{width:382,align:'right'});y+=height
   }
-  field('Invoice #',number);field('Date',invoice.issuedOn || 'Not recorded');field('Student Name',name)
+  field('Invoice #',number);if(invoice.versionNumber)field('Version',invoice.versionNumber);field('Date',invoice.issuedOn || 'Not recorded');field('Student Name',name)
   field('Grade',invoiceEnglishGrade(student.grade || invoice.studentGrade));field('Email',parent.email || invoice.parentEmail)
   field('Phone',parent.phone || invoice.parentPhone);field('Due Date',invoice.due || 'Not set');y+=16
   const columns=[{x:40,width:292},{x:332,width:125},{x:457,width:115}]
@@ -42,7 +49,7 @@ export async function invoicePdf(invoice) {
     doc.fillColor('#26372b');values.forEach((value,i)=>doc.text(String(value),columns[i].x+8,y+8,{width:columns[i].width-16,align:i===2?'right':'left'}))
     doc.strokeColor('#c9d0c4').lineWidth(.5).moveTo(left,y+height).lineTo(right,y+height).stroke();y+=height
   }
-  const items=invoice.items?.length ? invoice.items : [{description:invoice.item || 'Invoice Total',amount:total}]
+  const visible=invoiceVisibleItems(invoice),items=visible.length ? visible : [{description:invoice.item || 'Invoice Total',amount:total}]
   for(const item of items) row([invoiceEnglishText(item.description,'Course / Transportation Charge'),invoiceEnglishText(item.billingPeriod || invoice.periodLabel || 'Full Semester','Full Semester'),money(item.amount || 0)])
   const adjustment=Math.round((total-items.reduce((sum,item)=>sum+Number(item.amount || 0),0))*100)/100
   if(adjustment) row(['Discounts, Credits and Other Adjustments','This Invoice',money(adjustment)])
@@ -55,8 +62,8 @@ export async function invoicePdf(invoice) {
 }
 
 export function emailInvoiceModel(row) {
-  return {id:row.id,number:row.invoice_number,status:row.status,snapshot:row.billing_snapshot || {},billingNotes:row.billing_notes || '',
+  return {id:row.id,number:row.invoice_number,status:row.status,revision:row.revision || 1,snapshot:row.billing_snapshot || {},billingNotes:row.billing_notes || '',
     student:row.students?.full_name,studentGrade:row.students?.grade,parent:row.parent?.full_name,parentEmail:row.parent?.email,parentPhone:row.parent?.phone,
     issuedOn:row.issued_on || row.created_at?.slice(0,10),due:row.due_on,total:row.total_cents/100,paid:(row.paid_cents || 0)/100,item:row.label,
-    items:(row.invoice_items || []).map(item=>({description:item.description,billingPeriod:item.billing_period,amount:item.amount_cents/100}))}
+    items:(row.invoice_items || []).map(item=>({description:item.description,billingPeriod:item.billing_period,amount:item.amount_cents/100,source:item.source_snapshot || {}}))}
 }

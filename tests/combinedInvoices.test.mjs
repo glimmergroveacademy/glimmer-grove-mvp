@@ -49,3 +49,19 @@ test('Printable invoice escapes personal text, shows per-line periods, reconcile
   assert.match(withEin,/<h2>INVOICE<\/h2><p class="invoice-ein">EIN: 42-4044860<\/p>/)
   assert.equal(invoicePaper({...base,snapshot:{...base.snapshot,show_ein:false,school:{ein:'42-4044860'}}}).includes('42-4044860'),false)
 })
+
+test('Removed fees are waived with original audit data, new charges affect totals and only visible rows reach the paid invoice',()=>{
+  const draft={lines:[{key:'tuition',description:'Semester Tuition',amount_cents:45000},{key:'book',description:'Books / Materials',amount_cents:2000}]}
+  const extra={id:'00000000-0000-0000-0000-000000000001',description:'Field Trip Fee',billing_period:'One-time',amount_cents:3500}
+  const lines=combinedInvoiceLines(draft,{},['book'],[extra])
+  assert.equal(combinedInvoiceTotal(draft,{},['book'],[extra]),48500)
+  assert.equal(lines[1].excluded,true);assert.equal(lines[1].amount_cents,0);assert.equal(lines[1].original_amount_cents,2000)
+  assert.equal(lines[2].source_kind,'custom');assert.equal(draft.lines[1].amount_cents,2000)
+  assert.equal(combinedInvoiceTotal(draft,{},[],[extra]),50500,'restoring a fee restores its original amount')
+  assert.throws(()=>combinedInvoiceLines(draft,{},['unknown']),/移除/)
+  assert.throws(()=>combinedInvoiceLines(draft,{},['book','book']),/移除/)
+  for(const invalid of [{...extra,amount_cents:-1},{...extra,description:''},{...extra,description:'费用'},{...extra,billing_period:'一次性'},{...extra,source_id:'tuition'}]) assert.throws(()=>combinedInvoiceLines(draft,{},[],[invalid]))
+  assert.throws(()=>combinedInvoiceLines(draft,{},[],[extra,extra]),/重复/)
+  const html=invoicePaper({id:'same-invoice',number:'2026F0026',status:'paid',total:485,paid:485,items:lines.map(line=>({description:line.description,amount:line.amount_cents/100,billingPeriod:line.billing_period,source:line}))})
+  assert.ok(html.includes('Field Trip Fee'));assert.ok(!html.includes('Books / Materials'));assert.ok(html.includes('>Paid</span>'));assert.ok(html.includes('Total Due</th><td>$0.00'))
+})

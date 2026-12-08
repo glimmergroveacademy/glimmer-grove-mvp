@@ -1,4 +1,4 @@
-import { invoiceEnglishText } from './invoiceLanguage.js'
+import { invoiceEnglishText,invoiceEnglishStatus,invoiceVisibleItems } from './invoiceLanguage.js'
 
 export const invoiceEmailSender='glimmergroveacademy@gmail.com'
 const money=amount=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(amount)
@@ -13,8 +13,9 @@ export function invoiceEmailDraft(invoice) {
   const number=String(invoice.number || invoice.id || '').replace(/[\r\n]/g,' ')
   const name=student.name || invoice.student || 'Student'
   const total=Number(invoice.total || 0),paid=Number(invoice.paid || 0),due=Math.max(0,total-paid)
-  const lines=(invoice.items || []).map(item=>`- ${invoiceEnglishText(item.description,'Course / Transportation Charge')} (${invoiceEnglishText(item.billingPeriod || 'Full Semester','Full Semester')}): ${money(item.amount || 0)}`)
-  const subject=`Glimmer Grove Academy - Invoice ${number} - ${name}`.replace(/[\r\n]/g,' ')
-  const body=[`Dear ${parent.name || invoice.parent || 'Parent/Guardian'},`,'',`Please find attached invoice ${number} for ${name}.`,'',...lines,'',`Invoice Total: ${money(total)}`,`Paid: ${money(paid)}`,`Amount Due: ${money(due)}`,invoice.due ? `Due Date: ${invoice.due}` : '', '',`Payment Method: Zelle to ${school.zelle || invoiceEmailSender}`,`Payment Memo: ${name} - ${number}`,'','Please contact us if you have any questions.','','Thank you,','Glimmer Grove Academy',`Phone: ${school.phone || '512-200-5002'}`].filter((line,index,all)=>line || index===0 || all[index-1]!==line).join('\n')
+  const lines=invoiceVisibleItems(invoice).map(item=>`- ${invoiceEnglishText(item.description,'Course / Transportation Charge')} (${invoiceEnglishText(item.billingPeriod || 'Full Semester','Full Semester')}): ${money(item.amount || 0)}`)
+  const subject=`Glimmer Grove Academy - ${invoice.status==='paid' ? 'Paid Invoice' : 'Invoice'} ${number} - ${name}`.replace(/[\r\n]/g,' ')
+  const intro=invoice.status==='paid' ? `Thank you for your payment. Please find attached the paid invoice ${number} for ${name}.` : `Please find attached invoice ${number} for ${name}.`
+  const body=[`Dear ${parent.name || invoice.parent || 'Parent/Guardian'},`,'',intro,'',...lines,'',`Status: ${invoiceEnglishStatus(invoice.status)}`,`Invoice Total: ${money(total)}`,`Paid: ${money(paid)}`,`Amount Due: ${money(due)}`,invoice.due ? `Due Date: ${invoice.due}` : '', '',`Payment Method: Zelle to ${school.zelle || invoiceEmailSender}`,`Payment Memo: ${name} - ${number}`,'','Please contact us if you have any questions.','','Thank you,','Glimmer Grove Academy',`Phone: ${school.phone || '512-200-5002'}`].filter((line,index,all)=>line || index===0 || all[index-1]!==line).join('\n')
   return {from:invoiceEmailSender,to,subject,body}
 }
