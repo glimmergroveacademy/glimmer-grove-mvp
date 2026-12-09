@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { latestPublishedInvoices,snapshotInvoiceDocument,versionMatchesInvoice } from '../src/invoiceVersions.js'
+import { latestPublishedInvoices,snapshotInvoiceDocument,versionMatchesInvoice,compareInvoiceTime,mapInvoiceVersion } from '../src/invoiceVersions.js'
 
 test('Parent defaults select only the latest published document and never a hidden current edit',()=>{
   const versions=[{id:'v1',invoiceId:'invoice',versionNumber:1,isPublished:true,document:{id:'invoice',total:100},payable:false},
@@ -9,6 +9,17 @@ test('Parent defaults select only the latest published document and never a hidd
     {id:'hidden',invoiceId:'other',versionNumber:4,isPublished:false,document:{id:'other',total:999}}]
   const invoices=latestPublishedInvoices(versions)
   assert.equal(invoices.length,1);assert.equal(invoices[0].total,120);assert.equal(invoices[0].versionId,'v2');assert.equal(invoices[0].liveBalance,120)
+})
+
+test('Invoice lists use publication month before creation time and exclude deleted versions',()=>{
+  const versions=[{id:'old',invoiceId:'a',versionNumber:1,isPublished:true,billingMonth:'2027-03-01',createdAt:'2027-10-01',document:{id:'a',issuedOn:'2027-10-01'}},
+    {id:'new',invoiceId:'b',versionNumber:1,isPublished:true,billingMonth:'2027-09-01',createdAt:'2027-01-01',document:{id:'b',issuedOn:'2027-01-01'}},
+    {id:'deleted',invoiceId:'c',versionNumber:3,isPublished:true,deletedAt:'2027-10-01',billingMonth:'2027-10-01',document:{id:'c'}}]
+  assert.deepEqual(latestPublishedInvoices(versions).map(v=>v.id),['b','a'])
+  assert.deepEqual(versions.slice(0,2).sort(compareInvoiceTime).map(v=>v.id),['new','old'])
+  assert.equal(latestPublishedInvoices(versions)[0].billingMonth,'2027-09-01')
+  const mapped=mapInvoiceVersion({id:'v',billing_month:'2027-09-01',is_camp:true,first_published_at:'2027-01-01',deleted_at:'2027-02-01'})
+  assert.equal(mapped.billingMonth,'2027-09-01');assert.equal(mapped.isCamp,true);assert.equal(mapped.deletedAt,'2027-02-01');assert.equal(mapped.firstPublishedAt,'2027-01-01')
 })
 test('Saved document snapshots do not change with later invoice edits or expose draft/checkout metadata',()=>{
   const invoice={id:'invoice',revision:1,total:100,paid:0,status:'unpaid',items:[{description:'Math',amount:100}],checkoutSession:'private-session',emailDraftCreatedAt:'private-mail-state',editHistory:['audit']}

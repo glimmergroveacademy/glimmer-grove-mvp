@@ -14,7 +14,13 @@
 
 ## 家长端账单版本
 
-每次生成账单、保存修改、收款或抵扣导致文件内容变化时，数据库会保存一个固定版本。新版本一律默认不公开。管理员打开账单 →“家长端版本”，逐个勾选“家长端可见”；可查看、下载、公开或隐藏各版。
+每次生成账单、保存修改、收款或抵扣导致文件内容变化时，数据库会保存一个固定版本。新版本一律默认不公开。管理员打开账单 →“家长端版本”，选择账单月份后勾选“家长端可见”；公开过的版本月份固定，如需改变月份应编辑后公开新版本。
+
+除仅包含 Camp 的账单外，每个学生每月最多一份公开有效的账单（包含跨账单、跨版本的检查），数据库唯一索引同时拦截并发公开。更换同月账单时先取消原版公开，再公开新版。Camp 与常规课程或校车合并的账单仍受此限制。管理端和家长端均按账单月份从新到旧排列，同月再按生成时间排列。
+
+已被新版本替代且未公开的无效版本，可在管理端确认后删除。该操作彻底删除版本数据、对应的修改历史（含其他修改记录中引用此版本的前后快照）和公开历史，不保留删除记录，无法恢复。实际收款和有效账单保留。最新版本及公开中的版本不能直接删除。
+
+账单名称、金额及收费项目的特殊调整只修改该账单及其版本，不会写回课程目录，不改变家长选课时看到的课程内容、公开单价、申请或入班记录。
 
 家长端只读取已公开版本，默认使用最新公开版，账单历史中也可查看仍公开的旧版。PDF 根据该版本的数据现场生成，网站不保存每一版 PDF 文件。生成 Gmail 草稿也使用最新固定版本，但不会自动向家长端公开。已有邮件和已下载文件不能撤回。
 
@@ -36,7 +42,7 @@
    - `GOOGLE_GMAIL_CLIENT_SECRET`：刚创建的 Client secret。
 
    使用 Production 环境。不要使用 `NEXT_PUBLIC_` 前缀，不要把密钥发到聊天或提交进 GitHub。已有 `NEXT_PUBLIC_SITE_URL` 必须指向正式域名，已有 `SUPABASE_SERVICE_ROLE_KEY` 仅保留在服务器。
-7. 发布代码并依次应用 `20261208010000_editable_english_invoices.sql`、`20261208020000_invoice_gmail_drafts.sql`、`20261208030000_invoice_add_remove_items.sql`、`20261208040000_invoice_revisions_and_delivery.sql` 和 `20261208050000_published_invoice_versions.sql` 数据库更新。已应用的更新无需重复执行；环境变量修改后需要重新部署。
+7. 发布代码并依次应用 `20261208010000_editable_english_invoices.sql`、`20261208020000_invoice_gmail_drafts.sql`、`20261208030000_invoice_add_remove_items.sql`、`20261208040000_invoice_revisions_and_delivery.sql`、`20261208050000_published_invoice_versions.sql`、`20261208060000_invoice_publication_months.sql`、`20261208070000_delete_invalid_invoice_history.sql` 和 `20261208080000_admin_course_changes.sql` 数据库更新。已应用的更新无需重复执行；环境变量修改后需要重新部署。
 8. 登录网站管理员账号，打开有效账单 → **连接学校 Gmail**，在 Google 页面选择 `glimmergroveacademy@gmail.com` 并授权。其他 Google 账号会被拒绝。返回账单点击 **检查连接**，再点 **生成邮件草稿（附 PDF）**。
 
 Google External 应用保留在 Testing 状态时，包含 Gmail 权限的 refresh token 通常 7 天过期。长期使用请在 Audience 处理发布状态及 Google 要求的验证；失效后也可在网站重新连接。是否需要进一步验证由 Google 对应用用途和范围的要求决定。参见 [Google 授权及令牌有效期说明](https://developers.google.com/identity/protocols/oauth2#expiration)。

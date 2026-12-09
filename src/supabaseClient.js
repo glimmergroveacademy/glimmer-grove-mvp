@@ -51,7 +51,7 @@ export async function loadPortalData({ role, userId } = {}) {
     data.invoiceVersions=(versions || []).map(mapInvoiceVersion)
     data.invoices=latestPublishedInvoices(data.invoiceVersions).map(document=>({id:document.id,parent_id:document.parentId,student_id:document.studentId,version_document:document}))
   } else if(role==='admin') {
-    const {data:versions,error}=await supabase.from('invoice_versions').select('id,invoice_id,version_number,is_published,published_at,created_at,total_cents,payment_status').order('version_number',{ascending:false})
+    const {data:versions,error}=await supabase.from('invoice_versions').select('id,invoice_id,version_number,is_published,published_at,created_at,total_cents,payment_status,billing_month,is_camp,first_published_at,deleted_at').is('deleted_at',null).order('billing_month',{ascending:false,nullsFirst:false}).order('created_at',{ascending:false})
     if(error) throw new Error('暂时无法读取账单版本，请刷新重试')
     data.invoiceVersions=(versions || []).map(mapInvoiceVersion)
   }
@@ -528,10 +528,14 @@ export async function readInvoiceVersion(versionId) {
   if(error) throw new Error('此账单版本未公开，或你无权访问')
   return mapInvoiceVersion(data)
 }
-export async function setInvoiceVersionVisibility(versionId,visible) {
-  const {data,error}=await (await getSupabase()).rpc('set_invoice_version_visibility',{p_version_id:versionId,p_visible:visible})
+export async function setInvoiceVersionVisibility(versionId,visible,month=null) {
+  const {data,error}=await (await getSupabase()).rpc('set_invoice_version_visibility',{p_version_id:versionId,p_visible:visible,p_month:month})
   if(error) throw error
   return data
+}
+export async function deleteInvalidInvoiceVersion(versionId) {
+  const {error}=await (await getSupabase()).rpc('delete_invalid_invoice_version',{p_version_id:versionId})
+  if(error) throw error
 }
 
 export async function ensureCurrentUserProfile(user) {
@@ -711,5 +715,15 @@ export async function submitParentApplication({ user, student, course, note, inc
     p_student_id:student.id,p_course_id:course.id,p_parent_note:note || '',p_include_book_fee:Boolean(includeBookFee)
   })
   if(error) throw error
+  return data
+}
+
+export async function changeStudentCourseAsAdmin({studentId,courseId,requestId,reason,replaceApplicationId,expectedUpdatedAt,allowGradeOverride,includeBookFee}) {
+  const {data,error}=await (await getSupabase()).rpc('admin_change_student_course',{
+    p_student_id:studentId,p_course_id:courseId,p_request_id:requestId,p_reason:reason,
+    p_replace_application_id:replaceApplicationId || null,p_expected_updated_at:expectedUpdatedAt || null,
+    p_allow_grade_override:Boolean(allowGradeOverride),p_include_book_fee:Boolean(includeBookFee)
+  })
+  if(error)throw error
   return data
 }

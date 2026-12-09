@@ -11,7 +11,7 @@ import { invoiceSchoolEin,invoiceSchoolAddress,validateInvoiceEnglish,invoiceVis
 import { invoicePaper } from './src/invoiceTemplate.js'
 import { invoiceEmailDraft,invoiceEmailSender } from './src/invoiceEmail.js'
 import { invoiceEditorRows,validateInvoiceRows,invoiceWorkflowStatus,invoiceDeliveryStatus } from './src/invoiceEditing.js'
-import { latestPublishedInvoices,publishedInvoiceModel,snapshotInvoiceDocument,versionMatchesInvoice } from './src/invoiceVersions.js'
+import { latestPublishedInvoices,publishedInvoiceModel,snapshotInvoiceDocument,versionMatchesInvoice,invoiceMonth,compareInvoiceTime } from './src/invoiceVersions.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
@@ -55,6 +55,7 @@ import {
   sendCourseMessage,
   sendPortalMessage,
   submitParentApplication,
+  changeStudentCourseAsAdmin,
   updateTransportRequestStatus,
   cancelTransportSeat,
   dropCourseApplication,
@@ -67,6 +68,7 @@ import {
   downloadInvoiceVersionPdf,
   readInvoiceVersion,
   setInvoiceVersionVisibility,
+  deleteInvalidInvoiceVersion,
   updateApplicationAdminNotes,
   updateApplicationStatus,
   withdrawParentRequest,
@@ -388,21 +390,25 @@ function captureDemoInvoiceVersions() {
   }
 }
 function parentInvoiceVersions() {
-  if(isProductionConnected) return S.invoiceVersions
+  if(isProductionConnected) return S.invoiceVersions.filter(v=>!v.deletedAt).sort(compareInvoiceTime)
   const students=new Set(S.students.filter(student=>student.parentId===S.user?.id || S.studentPermissions?.[student.id]).map(student=>student.id))
-  return S.invoiceVersions.filter(v=>v.isPublished && students.has(v.document?.studentId)).map(v=>{
+  return S.invoiceVersions.filter(v=>v.isPublished && !v.deletedAt && students.has(v.document?.studentId)).map(v=>{
     const current=S.invoices.find(invoice=>invoice.id===v.invoiceId),matches=current && versionMatchesInvoice(v,current)
     return {...v,payable:Boolean(matches && !['paid','void','draft'].includes(current.status)),currentBalance:matches ? Math.max(0,current.total-(current.paid || 0)) : null}
-  })
+  }).sort(compareInvoiceTime)
 }
-function availableInvoices() {return S.role==='parent' && !isProductionConnected ? latestPublishedInvoices(parentInvoiceVersions()) : S.invoices}
+function availableInvoices() {
+  if(S.role==='parent' && !isProductionConnected)return latestPublishedInvoices(parentInvoiceVersions())
+  for(const invoice of S.invoices) if(S.role==='admin') invoice.billingMonth=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt && v.billingMonth).sort((a,b)=>b.versionNumber-a.versionNumber)[0]?.billingMonth || ''
+  return [...S.invoices].sort(compareInvoiceTime)
+}
 const invoiceForApplication = (app) => availableInvoices().find((invoice) => invoice.status!=='void' && (invoice.applicationId === app?.id || invoice.applicationIds?.includes(app?.id)))
 const invoiceDisplayNumber = invoice => invoice?.number || invoice?.id || ''
 const invoicePaidForApplication = (app) => {
   const invoice = invoiceForApplication(app)
   return Boolean(invoice && (invoice.liveBalance===0 || invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0)))
 }
-const invoicePeriodLabel = (invoice) => invoice?.periodLabel || invoice?.snapshot?.term?.name || (invoice?.item?.includes('First month') ? '首月混合账单' : invoice?.item?.includes('Full semester') ? '整学期账单' : '账单')
+const invoicePeriodLabel = (invoice) => invoice?.billingMonth ? invoiceMonth(invoice)+' 月账单' : invoice?.periodLabel || invoice?.snapshot?.term?.name || (invoice?.item?.includes('First month') ? '首月混合账单' : invoice?.item?.includes('Full semester') ? '整学期账单' : '账单')
 const invoiceLineItems = (invoice) => invoiceVisibleItems(invoice || {}).length ? invoiceVisibleItems(invoice) : [{ description: invoice?.item || '账单总额', amount: invoice?.total || 0 }]
 const transportInvoiceForRequest = (request) => {
   if (!request) return null
@@ -938,6 +944,7 @@ function mapRemoteApplication(app) {
     grade: normalizeGradeLabel(student.grade),
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
     status: app.status,
+    updatedAt: app.updated_at,
     decidedAt: app.decided_at || null,
     droppedAt: app.dropped_at || null,
     includeBookFee: choices[0]?.include_book_fee !== false,
@@ -2094,7 +2101,7 @@ function adminChildDetailPanel(group) {
       <div class="admin-child-grid">
         ${adminStudentReviewPanel(group.studentId)}
         <div class="admin-child-section"><strong>紧急联系与健康信息</strong>${student ? `<p>紧急联系人：${emergencyContactSummary(student)}</p><p>儿医：${escapeHtml(student.pediatrician || '未填写')} · ${escapeHtml(student.pediatricianPhone || '未填写')}</p><p>过敏：${escapeHtml(student.allergies || '未填写')}</p><p>注意事项：${escapeHtml(student.notes || '无')}</p>` : '<p class="muted">暂未找到学生档案。</p>'}</div>
-        <div class="admin-child-section"><strong>课程申请</strong>${group.apps.length ? group.apps.map(adminChildCourseItem).join('') : '<p class="muted">暂无课程申请。</p>'}</div>
+        <div class="admin-child-section"><div class="section-title"><strong>课程申请</strong>${!isDeletedChild(group.studentId) ? `<button class="button secondary compact-action" data-admin-course-add="${group.studentId}">添加课程</button>` : ''}</div>${group.apps.length ? group.apps.map(adminChildCourseItem).join('') : '<p class="muted">暂无课程申请。</p>'}</div>
         <div class="admin-child-section"><strong>校车申请</strong>${group.transports.length ? group.transports.map(adminChildTransportItem).join('') : '<p class="muted">暂无校车申请。</p>'}</div>
       </div>
       ${adminStudentStampPanel(group.studentId)}
@@ -2127,9 +2134,10 @@ function adminTransportActions(request) {
 
 function uniqueInvoicesForChild(group) {
   const invoiceMap = new Map()
+  availableInvoices().filter(invoice=>invoice.studentId===group.studentId && (S.termFilter==='all' || invoice.termId===S.termFilter)).forEach(invoice=>invoiceMap.set(invoice.id,invoice))
   group.apps.map(invoiceForApplication).filter(Boolean).forEach((invoice) => invoiceMap.set(invoice.id, invoice))
   group.transports.map(transportInvoiceForRequest).filter(Boolean).forEach((invoice) => invoiceMap.set(invoice.id, invoice))
-  return [...invoiceMap.values()]
+  return [...invoiceMap.values()].sort(compareInvoiceTime)
 }
 
 function transportPage() {
@@ -2307,6 +2315,7 @@ function adminActions(app) {
   if (['payment_open','invoiced'].includes(app.status) && !invoicePaidForApplication(app)) controls.push(`<button class="button rust compact-action" data-app-action="${app.id}:confirm">确认收款</button>`)
   if (['accepted','payment_open','invoiced','paid'].includes(app.status) && invoicePaidForApplication(app)) controls.push(`<button class="button primary compact-action" data-app-action="${app.id}:finalize">确认入班</button>`)
   if (['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status)) controls.push(`<button class="button danger compact-action" data-course-drop="${app.id}">退课</button>`)
+  if (['submitted','under_review','waitlisted','accepted','payment_open','invoiced','paid','enrolled'].includes(app.status) && app.courseIds.length===1 && !isCamp(courseById(app.courseIds[0]))) controls.push(`<button class="button secondary compact-action" data-admin-course-change="${app.id}">更换课程</button>`)
   return `<div class="admin-actions">${controls.join('')}</div>`
 }
 
@@ -2529,11 +2538,14 @@ function termModal(term = {}) {
 }
 
 function invoiceVersionsModal(invoice) {
-  const versions=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id).sort((a,b)=>b.versionNumber-a.versionNumber)
-  const rows=versions.map(v=>[`第 ${v.versionNumber} 版`,escapeHtml(formatStudentStampTime(v.createdAt)),usd(v.total || 0),escapeHtml(statusLabel(v.status)),
+  const versions=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt).sort(compareInvoiceTime)
+  const latest=Math.max(...versions.map(v=>v.versionNumber))
+  const rows=versions.map(v=>[`第 ${v.versionNumber} 版`,
+    `<input type="month" aria-label="第 ${v.versionNumber} 版账单月份" data-version-month="${v.id}" value="${escapeHtml(invoiceMonth(v) || invoiceMonth(invoice))}" ${v.firstPublishedAt || v.isPublished ? 'disabled' : ''}>${v.isCamp ? '<span class="tiny">Camp 账单</span>' : ''}`,
+    escapeHtml(formatStudentStampTime(v.createdAt)),usd(v.total || 0),escapeHtml(statusLabel(v.status)),
     `<label class="checkbox-label"><input type="checkbox" data-version-visibility="${v.id}" ${v.isPublished?'checked':''}> ${v.isPublished?'已公开':'未公开'}</label>`,
-    `<div class="admin-actions"><button class="button secondary compact-action" data-version-view="${v.id}">查看</button><button class="button secondary compact-action" data-version-download="${v.id}">下载 PDF</button></div>`])
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head"><h2>家长端账单版本 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>每个新版本默认不公开。勾选后，对应家长可查看和下载该版本；继续编辑不会覆盖已公开的内容。</p><p class="tiny">取消公开不能撤回家长已经下载或收到的文件。生成邮件草稿与公开版本分别控制。</p>${table(rows,['版本','生成时间','金额','付款状态','家长端可见','操作'])}<p id="version-action-error" role="alert"></p></div></div></div>`
+    `<div class="admin-actions"><button class="button secondary compact-action" data-version-view="${v.id}">查看</button><button class="button secondary compact-action" data-version-download="${v.id}">下载 PDF</button>${!v.isPublished && v.versionNumber<latest ? `<button class="button rust compact-action" data-version-delete="${v.id}">删除无效版本</button>` : ''}</div>`])
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal invoice-version-modal"><div class="modal-head"><h2>家长端账单版本 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>请选择账单月份后勾选公开。除 Camp 外，每位学生每月最多一份公开的有效账单；如需替换，请先取消原账单的公开状态。</p><p class="tiny">公开过的版本月份固定。已被新版替代且未公开的无效版本可彻底删除，对应修改和公开历史一并删除，无法恢复。实际收款、公开课程内容、单价及选课记录不受影响。取消公开不能撤回已下载或收到的文件，邮件草稿另行控制。</p>${table(rows,['版本','账单月份','生成时间','金额','付款状态','家长端可见','操作'])}<p id="version-action-error" role="alert"></p></div></div></div>`
 }
 
 function bindInvoiceVersions() {
@@ -2547,12 +2559,44 @@ function bindInvoiceVersions() {
       if(S.role!=='admin')return
       const visible=input.checked;input.disabled=true
       try {
-        if(isProductionConnected){await setInvoiceVersionVisibility(input.dataset.versionVisibility,visible);await refreshRemoteData()}
-        else {const v=S.invoiceVersions.find(item=>item.id===input.dataset.versionVisibility);v.isPublished=visible;v.publishedAt=visible?new Date().toISOString():null}
+        const month=$(`[data-version-month="${input.dataset.versionVisibility}"]`)?.value || null
+        if(visible && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month || ''))throw new Error('公开前请选择账单月份')
+        if(isProductionConnected){await setInvoiceVersionVisibility(input.dataset.versionVisibility,visible,visible?month:null);await refreshRemoteData()}
+        else {
+          const v=S.invoiceVersions.find(item=>item.id===input.dataset.versionVisibility)
+          if(visible) {
+            if(v.firstPublishedAt && invoiceMonth(v)!==month)throw new Error('已公开过的版本不能更改月份，请编辑账单后公开新版本')
+            const current=S.invoices.find(item=>item.id===v.invoiceId)
+            const apps=S.applications.filter(app=>current?.applicationIds?.includes(app.id) || current?.applicationId===app.id)
+            const linked=apps.flatMap(app=>app.courseIds || []).map(courseById).filter(Boolean)
+            v.isCamp=Boolean(linked.length && linked.every(c=>String(c.category).toLowerCase()==='camp') && !current?.transportRequestIds?.length)
+            if(!v.isCamp && S.invoiceVersions.some(other=>other.id!==v.id && other.isPublished && !other.deletedAt && !other.isCamp && other.document?.studentId===v.document?.studentId && invoiceMonth(other)===month))throw new Error(`此学生在 ${month} 已有有效账单，请先取消原账单的公开状态，再公开这一版`)
+            v.billingMonth=month+'-01';v.firstPublishedAt ||= new Date().toISOString()
+          }
+          v.isPublished=visible;v.publishedAt=visible?new Date().toISOString():null
+        }
         const version=S.invoiceVersions.find(item=>item.id===input.dataset.versionVisibility),invoice=S.invoices.find(item=>item.id===version?.invoiceId)
         render();if(invoice){$('#modal').outerHTML=invoiceVersionsModal(invoice);modalBind()}
         toast(visible?'这个版本已向对应家长公开':'这个版本已在家长端隐藏')
       }catch(error){input.checked=!visible;input.disabled=false;const target=$('#version-action-error');if(target)target.textContent=error.message;else toast(error.message)}
+    }
+  })
+  $$('[data-version-delete]').forEach(button=>{
+    if(button.dataset.bound)return;button.dataset.bound='true'
+    button.onclick=async()=>{
+      if(S.role!=='admin')return
+      const version=S.invoiceVersions.find(v=>v.id===button.dataset.versionDelete),invoice=S.invoices.find(i=>i.id===version?.invoiceId)
+      if(!version || !invoice || !window.confirm(`确认彻底删除第 ${version.versionNumber} 版无效账单及其对应的修改、公开历史？删除后无法恢复。有效账单、实际收款、公开课程内容、课程单价和选课记录不受影响。`))return
+      button.disabled=true
+      try {
+        if(isProductionConnected){await deleteInvalidInvoiceVersion(version.id);await refreshRemoteData()}
+        else {
+          if(version.isPublished || !S.invoiceVersions.some(v=>v.invoiceId===invoice.id && !v.deletedAt && v.versionNumber>version.versionNumber))throw new Error('只能删除已被新版本替代且未公开的无效版本')
+          S.invoiceVersions=S.invoiceVersions.filter(v=>v.id!==version.id)
+          invoice.editHistory=(invoice.editHistory || []).filter(h=>h.revision!==version.document?.revision && h.before?.revision!==version.document?.revision)
+        }
+        render();$('#modal').outerHTML=invoiceVersionsModal(invoice);modalBind();toast('无效账单版本已删除')
+      }catch(error){button.disabled=false;$('#version-action-error').textContent=error.message}
     }
   })
   $$('[data-version-view]').forEach(button=>{
@@ -2808,6 +2852,7 @@ document.addEventListener('click', (event) => {
 
 function bind() {
   bindInvoiceVersions()
+  bindAdminCourseChanges()
   bindTransportLogoFallback()
   const updateChildSearch=event=>{
     if(event.isComposing) return
@@ -4706,6 +4751,7 @@ function paymentPanel(total, invoiceId) {
 }
 
 function modalBind(course) {
+  bindAdminCourseChanges()
   bindInvoiceVersions()
   bindInvoiceEmail()
   bindInvoiceEditor()
@@ -4935,6 +4981,78 @@ function openParentWithdrawal(payload) {
       submit.textContent='重试撤回'
     } finally {busy=false;cancel.disabled=false;submit.disabled=false}
   }
+}
+
+function adminCourseChangeModal(studentId,applicationId='') {
+  const student=S.students.find(item=>item.id===studentId),app=S.applications.find(item=>item.id===applicationId)
+  const termId=app?.termId || (S.termFilter!=='all' ? S.termFilter : activeTerm()?.id)
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>${app?'更换课程':'添加课程'} · ${escapeHtml(student?.name)}</h2><button class="icon-button" data-close>×</button></div><form class="modal-content auth-form" id="admin-course-change-form" data-student="${studentId}" data-application="${applicationId}" data-request="${crypto.randomUUID()}"><p>学生年级：${escapeHtml(gradeLabel(student?.grade))}${app?`<br>原课程：${escapeHtml(app.courseIds.map(id=>courseDisplayTitle(courseById(id))).join('、'))}`:''}</p><label>学期<select id="admin-course-change-term" ${app?'disabled':''}>${S.terms.filter(term=>['active','draft'].includes(term.status) || term.id===termId).map(term=>`<option value="${term.id}" ${term.id===termId?'selected':''}>${escapeHtml(term.name)}</option>`).join('')}</select></label><label>新课程<select id="admin-course-change-course" required></select></label><p id="admin-course-change-grade" class="course-readonly-notice" hidden></p><label id="admin-course-change-override-row" class="check-row" hidden><input id="admin-course-change-override" type="checkbox"><span>确认跨年级安排此课程</span></label><label class="check-row"><input id="admin-course-change-books" type="checkbox" ${app?.includeBookFee===false?'':'checked'}><span>包含书本 / 材料费</span></label><label>调整原因<textarea id="admin-course-change-reason" required maxlength="1000" placeholder="填写特殊安排或换课原因"></textarea></label><p class="tiny">新课程将标记为已通过，缴费后再确认入班。${app?'原课程会退课或撤回，其历史保留。':''}课程公开内容、单价及已有账单不会自动修改；如需调费，请另外编辑账单。学生仍需完成本学期资料确认。</p><p id="admin-course-change-error" role="alert"></p><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">确认${app?'换课':'添加'}</button></div></form></div></div>`
+}
+
+function updateAdminCourseChangeOptions() {
+  const form=$('#admin-course-change-form');if(!form)return
+  const app=S.applications.find(item=>item.id===form.dataset.application),termId=$('#admin-course-change-term').value
+  const assigned=new Set(S.applications.filter(item=>item.studentId===form.dataset.student && item.termId===termId && !item.supersededAt && !['withdrawn','declined'].includes(item.status)).flatMap(item=>item.courseIds))
+  const options=courses.filter(course=>course.termId===termId && !isCamp(course) && !courseIsDeleted(course) && courseStatus(course)==='open' && !app?.courseIds.includes(course.id)).sort(createCourseComparator(courses,{sort:'default',titleOf:courseDisplayTitle,gradesOf:course=>course.eligibleGrades || []}))
+  $('#admin-course-change-course').innerHTML='<option value="">请选择课程</option>'+options.map(course=>`<option value="${course.id}" ${assigned.has(course.id)?'disabled':''}>${escapeHtml(courseDisplayTitle(course))} · ${escapeHtml((course.eligibleGrades || []).map(gradeLabel).join(' / ') || '不限年级')}${assigned.has(course.id)?'（已申请或已加入）':''}</option>`).join('')
+  updateAdminCourseChangeGrade()
+}
+
+function updateAdminCourseChangeGrade() {
+  const student=S.students.find(item=>item.id===$('#admin-course-change-form')?.dataset.student),course=courseById($('#admin-course-change-course')?.value)
+  const mismatch=Boolean(course?.eligibleGrades?.length && !course.eligibleGrades.includes(student?.grade))
+  const notice=$('#admin-course-change-grade'),row=$('#admin-course-change-override-row'),check=$('#admin-course-change-override')
+  notice.hidden=!mismatch;row.hidden=!mismatch;check.checked=false;check.required=mismatch
+  notice.textContent=mismatch?'学生年级不在此课程适用范围内。管理员可确认后跨年级安排；不会修改该课程的适用年级。':''
+}
+
+function bindAdminCourseChanges() {
+  const open=(studentId,applicationId='')=>{
+    if(S.role!=='admin'||isDeletedChild(studentId))return
+    $('#modal')?.remove();document.body.insertAdjacentHTML('beforeend',adminCourseChangeModal(studentId,applicationId));modalBind();updateAdminCourseChangeOptions()
+  }
+  $$('[data-admin-course-add]').forEach(button=>button.onclick=()=>open(button.dataset.adminCourseAdd))
+  $$('[data-admin-course-change]').forEach(button=>button.onclick=()=>{const app=S.applications.find(item=>item.id===button.dataset.adminCourseChange);if(app)open(app.studentId,app.id)})
+  const form=$('#admin-course-change-form');if(!form||form.dataset.bound)return;form.dataset.bound='true'
+  $('#admin-course-change-term').onchange=updateAdminCourseChangeOptions
+  $('#admin-course-change-course').onchange=updateAdminCourseChangeGrade
+  form.onsubmit=handleAdminCourseChange
+}
+
+async function handleAdminCourseChange(event) {
+  event.preventDefault();if(S.role!=='admin')return
+  const form=event.currentTarget,submit=form.querySelector('[type=submit]')
+  if(submit.disabled)return
+  const student=S.students.find(item=>item.id===form.dataset.student),course=courseById($('#admin-course-change-course').value),app=S.applications.find(item=>item.id===form.dataset.application)
+  const reason=$('#admin-course-change-reason').value.trim(),override=$('#admin-course-change-override').checked,includeBookFee=$('#admin-course-change-books').checked
+  submit.disabled=true
+  try {
+    if(!student || !course || !reason)throw new Error('请选择课程并填写调整原因')
+    const mismatch=Boolean(course.eligibleGrades?.length && !course.eligibleGrades.includes(student.grade))
+    if(mismatch && !override)throw new Error('请确认跨年级安排')
+    if(isProductionConnected) {
+      await changeStudentCourseAsAdmin({studentId:student.id,courseId:course.id,requestId:form.dataset.request,reason,replaceApplicationId:app?.id,expectedUpdatedAt:app?.updatedAt,allowGradeOverride:override,includeBookFee})
+      await refreshRemoteData()
+    } else {
+      if(courseIsDeleted(course)||courseStatus(course)!=='open'||student.deletedAt)throw new Error('学生或课程状态已变更，请重新打开')
+      if(studentNeedsTermReview(student,S.terms.find(term=>term.id===course.termId)))throw new Error('请先核对并保存学生的本学期资料，再安排课程')
+      if(S.applications.some(item=>item.studentId===student.id && item.termId===course.termId && item.courseIds.includes(course.id) && !item.supersededAt && !['withdrawn','declined'].includes(item.status)))throw new Error('学生已申请或已加入此课程')
+      const occupied=new Set([...S.applications.filter(item=>item.termId===course.termId && item.courseIds.includes(course.id) && !item.supersededAt && ['accepted','payment_open','invoiced','paid','enrolled'].includes(item.status)).map(item=>item.studentId),...S.enrollments.filter(item=>item.courseId===course.id && item.status==='active').map(item=>item.studentId)])
+      if(occupied.size>=(course.capacity ?? 12))throw new Error('课程名额已满，请先调整容量或安排候补')
+      const now=new Date().toISOString()
+      S.applications.filter(item=>item.studentId===student.id && item.termId===course.termId && item.courseIds.includes(course.id) && !item.supersededAt && ['withdrawn','declined'].includes(item.status)).forEach(item=>{item.supersededAt=now})
+      if(app) {
+        const dropped=['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status)
+        app.status='withdrawn';app.updatedAt=now;app.paymentOpen=false;if(dropped)app.droppedAt=now
+        S.enrollments.filter(item=>item.applicationId===app.id && item.status==='active').forEach(item=>{item.status='cancelled';item.droppedAt=now})
+        S.enrolled=S.enrolled.filter(id=>!app.courseIds.includes(id) || S.enrollments.some(item=>item.courseId===id && item.status==='active'))
+        recordDemoRequestEvent('course',app,dropped?'course_dropped':'withdrawn')
+      }
+      const fresh={id:crypto.randomUUID(),parentId:student.parentId,studentId:student.id,student:student.name,grade:student.grade,termId:course.termId,courseIds:[course.id],status:'accepted',includeBookFee,adminNotes:'管理员手动安排：'+reason,notes:'',decidedAt:now,updatedAt:now,createdAt:now,paymentOpen:false}
+      S.applications.unshift(fresh);recordDemoRequestEvent('course',fresh,'submitted')
+    }
+    $('#modal')?.remove();render();toast('课程已安排并通过，后续按缴费流程确认入班；已有账单未修改')
+  }catch(error){$('#admin-course-change-error').textContent=error.message || '课程调整失败，请重试';submit.disabled=false}
 }
 
 function openCourseDrop(applicationId) {
