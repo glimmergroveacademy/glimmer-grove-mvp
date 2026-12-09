@@ -1,4 +1,5 @@
 export const config = {
+  environment: window.GLIMMER_ENV?.APP_ENV || 'production',
   supabaseUrl: window.GLIMMER_ENV?.SUPABASE_URL || '',
   supabaseAnonKey: window.GLIMMER_ENV?.SUPABASE_ANON_KEY || '',
   paymentMode: window.GLIMMER_ENV?.PAYMENT_MODE || 'demo',

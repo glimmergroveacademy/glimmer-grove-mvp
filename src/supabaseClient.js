@@ -588,6 +588,7 @@ export async function signInParent(email, password) {
 }
 
 export async function signUpParent({ email, password, fullName, phone }) {
+  if(config.environment==='qa')throw new Error('QA 仅开放给指定测试账号，请联系管理员添加测试人员')
   const values = parentProfileValues(fullName, phone)
   const supabase = await getSupabase()
   const { data, error } = await supabase.auth.signUp({
@@ -609,6 +610,7 @@ export async function signUpParent({ email, password, fullName, phone }) {
 }
 
 export async function signInWithGoogle() {
+  if(config.environment==='qa')throw new Error('QA 请使用现有测试账号的邮箱和密码登录')
   const supabase = await getSupabase()
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',

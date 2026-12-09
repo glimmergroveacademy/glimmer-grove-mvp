@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 export default function HomePage() {
   useEffect(() => {
     window.GLIMMER_ENV = {
+      APP_ENV: process.env.NEXT_PUBLIC_APP_ENV || 'production',
       SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || '',
       SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
       PAYMENT_MODE: process.env.NEXT_PUBLIC_PAYMENT_MODE || 'demo',

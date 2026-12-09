@@ -1,0 +1,7 @@
+.next-admin/
+.next/
+node_modules/
+.env
+.env.*
+tmp/
+output/

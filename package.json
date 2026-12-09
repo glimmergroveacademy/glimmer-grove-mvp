@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "dev": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
-    "dev:parent": "NEXT_PUBLIC_DEFAULT_ROLE=parent NEXT_PUBLIC_DEFAULT_PAGE=home next dev -p 4173",
-    "dev:admin": "NEXT_PUBLIC_DEFAULT_ROLE=admin NEXT_PUBLIC_DEFAULT_PAGE=admin next dev -p 4174",
+    "dev": "node scripts/start-local.mjs",
+    "dev:parent": "node scripts/start-local.mjs",
+    "dev:admin": "node scripts/start-local.mjs --admin",
     "build": "next build",
     "start": "next start -p 4173",
-    "parse:boa": "node scripts/parse-boa-email.mjs samples/boa-email.txt"
+    "parse:boa": "node scripts/parse-boa-email.mjs samples/boa-email.txt",
+    "db:qa": "node scripts/apply-qa-migrations.mjs",
+    "deploy:qa": "node scripts/deploy-qa.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",

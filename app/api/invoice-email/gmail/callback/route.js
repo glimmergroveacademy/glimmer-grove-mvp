@@ -1,9 +1,11 @@
+import {qaExternalActionResponse} from '../../../../../src/environmentPolicy.js'
 import { billingClients } from '../../../../../src/server/billing.js'
 import { gmailConfig,gmailCookie,readGmailState,completeGmailConnection } from '../../../../../src/server/invoiceGmail.js'
 
 export const runtime='nodejs'
 const escape=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char])
 export async function GET(request) {
+  const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked
   let message='学校 Gmail 已连接，可以返回账单创建邮件草稿。',status=200,site='/'
   try {
     const config=gmailConfig()

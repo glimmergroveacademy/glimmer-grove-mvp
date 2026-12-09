@@ -1,7 +1,9 @@
+import {qaExternalActionResponse} from '../../../src/environmentPolicy.js'
 import { createClient } from '@supabase/supabase-js'
 import { sendParentInvitation } from '../../../src/server/parentInvitations.js'
 
 export async function POST(request) {
+  const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked
   try {
     const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1]
     if (!token) return Response.json({ error: '请先登录家长账号' }, { status: 401 })

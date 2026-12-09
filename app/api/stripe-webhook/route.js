@@ -1,9 +1,11 @@
+import {qaExternalActionResponse} from '../../../src/environmentPolicy.js'
 import Stripe from 'stripe'
 import { billingClients } from '../../../src/server/billing.js'
 
 export const runtime = 'nodejs'
 
 export async function POST(request) {
+  const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked
   if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) return Response.json({ error: 'Webhook not configured' }, { status: 503 })
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY)
 

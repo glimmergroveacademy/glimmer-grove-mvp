@@ -1,7 +1,9 @@
+import {qaExternalActionResponse} from '../../../src/environmentPolicy.js'
 import Stripe from 'stripe'
 import { billingClients, authenticatedUser, assertInvoiceCoursesActive, sharedInvoiceAccess } from '../../../src/server/billing.js'
 
 export async function POST(request) {
+  const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked
   try {
     const { db, auth } = billingClients()
     const user = await authenticatedUser(request, auth)

@@ -1,3 +1,4 @@
+import {qaExternalActionResponse} from '../../../src/environmentPolicy.js'
 import Stripe from 'stripe'
 import { randomUUID } from 'node:crypto'
 import { billingClients, authenticatedUser, invoiceAmountDue, assertInvoiceCoursesActive, sharedInvoiceAccess } from '../../../src/server/billing.js'
@@ -5,6 +6,7 @@ import { billingClients, authenticatedUser, invoiceAmountDue, assertInvoiceCours
 export const runtime = 'nodejs'
 
 export async function POST(request) {
+  const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked
   if (!process.env.STRIPE_SECRET_KEY) return Response.json({ error: 'Stripe 尚未配置' }, { status: 503 })
   let db, invoiceId, reservation, stripeRequested = false
   try {

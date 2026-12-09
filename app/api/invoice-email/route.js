@@ -1,3 +1,4 @@
+import {qaExternalActionResponse} from '../../../src/environmentPolicy.js'
 import { requireInvoiceAdmin,gmailConfig,gmailConnection,loadEmailInvoice,createInvoiceGmailDraft,mailError } from '../../../src/server/invoiceGmail.js'
 import { invoicePdf } from '../../../src/server/invoicePdf.js'
 import { invoiceEmailSender } from '../../../src/invoiceEmail.js'
@@ -17,6 +18,7 @@ export async function POST(request) {
   try {
     const {db,user}=await requireInvoiceAdmin(request)
     const {invoiceId,action,requestId=null}=await request.json()
+    if(action!=='pdf'){const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked}
     const invoice=await loadEmailInvoice(db,invoiceId)
     if(action==='pdf') {
       const pdf=await invoicePdf(invoice),filename=`Invoice-${invoice.number || invoice.id}.pdf`.replace(/[^a-zA-Z0-9_.-]/g,'_')
