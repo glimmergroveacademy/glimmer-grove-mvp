@@ -1,4 +1,5 @@
 import { config, isProductionConnected } from './src/config.js'
+import {portalPageAvailable,visiblePortalNavigation,availablePortalPage} from './src/portalFeatures.js'
 import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/courseSchedule.js'
 import { coursePricing, parseTuition } from './src/coursePricing.js'
 import { copyableTermIds } from './src/courseCopy.js'
@@ -174,6 +175,8 @@ const nav = {
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息'], ['teacher-profile', '⚙', '我的资料']],
   admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['courses', '📚', '课程'], ['transport', '🚗', '校车'], ['camp', '⛺', '营队'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
+const featureContext=()=>({environment:config.environment,role:S.role})
+const parentPageEnabled=page=>portalPageAvailable(page,featureContext())
 const messageBadgeCount = () => {
   // Read receipts are not tracked; message totals must not look like unread counts.
   if (S.role === 'parent') return 0
@@ -810,7 +813,7 @@ function shell() {
   return `<div class="app-shell">
     <aside class="sidebar">
       <div class="sidebar-head">${brand()}</div>
-      <nav>${nav[S.role].map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span>${item[0] === 'messages' ? navMessageBadge() : ''}</button>`).join('')}</nav>
+      <nav>${visiblePortalNavigation(nav[S.role],featureContext()).map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span>${item[0] === 'messages' ? navMessageBadge() : ''}</button>`).join('')}</nav>
       <div class="sidebar-foot"><button data-toast="设置会在后续开放">⚙ 设置</button><button data-sign-out>↪ ${isProductionConnected ? '退出登录' : '退出演示'}</button></div>
     </aside>
     <main>
@@ -824,7 +827,7 @@ function shell() {
       </header>
       <div class="page-wrap">${page()}</div>
     </main>
-    <nav class="bottom-nav">${nav[S.role].map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span></button>`).join('')}</nav>
+    <nav class="bottom-nav">${visiblePortalNavigation(nav[S.role],featureContext()).map((item) => `<button data-page="${item[0]}" class="${S.page === item[0] ? 'active' : ''}"><b>${item[1]}</b><span>${item[2]}</span></button>`).join('')}</nav>
   </div>`
 }
 
@@ -1315,14 +1318,14 @@ function home() {
   const {current:apps,waiting,paymentOpen}=parentRequestSummary()
   const children = new Set(apps.map((app) => app.studentId || app.student).filter(Boolean)).size
   return `${head('PARENT PORTAL', '申请与付款状态', '每个孩子、每个课程申请都有独立状态和付款入口。')}
-    <div class="home-overview"><section class="welcome-card">
+    <div class="home-overview ${parentPageEnabled('messages')?'':'single-panel'}"><section class="welcome-card">
       <div><span class="pill light">✦ 下午好，${escapeHtml(activeParentName())}</span><h1>${apps.length ? `${apps.length} 个当前申请` : '还没有申请'}</h1><p>${apps.length ? `${children || 1} 个孩子 · ${waiting.length} 个等待学校处理 · ${paymentOpen.length} 个付款待处理` : '请先添加孩子档案，再为孩子添加课程或校车申请。'}</p><button class="button cream" data-page="children">管理孩子 ›</button></div>
       <div class="tree-art"><span>审</span><i></i><i></i><i></i></div>
     </section>${homeNotifications()}</div>
     ${billingReminderCard()}
     <div class="stat-grid parent-stats">
       ${stat('孩', '孩子数量', String(activeChildren().length), '按孩子分组查看申请', 'green')}
-      ${stat('审', '等待学校处理', String(waiting.length), '课程与营队 审核中 / 校车待审批', 'gold')}
+      ${stat('审', '等待学校处理', String(waiting.length), parentPageEnabled('camp')?'课程与营队 审核中 / 校车待审批':'课程审核中 / 校车待审批', 'gold')}
       ${stat('$', '需要付款', String(paymentOpen.length), '只在对应申请开放', paymentOpen.length ? 'rust' : 'green')}
     </div>
     <section class="parent-todo-grid">
@@ -1333,6 +1336,7 @@ function home() {
 }
 
 function homeNotifications() {
+  if(!parentPageEnabled('messages'))return ''
   const messages=S.messages.map(message=>{const copy=[...message];copy[5]=inferLocalMessageRole(message);return copy})
   const latest=latestSchoolMessages(messages,messageThreads(),S.user?.id)
   return `<section class="card home-notifications" aria-labelledby="home-notifications-title"><div class="section-title"><h2 id="home-notifications-title">最新通知</h2><button class="text-button" data-page="messages">查看全部 ›</button></div>${S.messageError ? `<p role="alert">${escapeHtml(errorLabel(S.messageError))}</p>` : latest.length ? `<div class="home-notification-list">${latest.map(({message,thread})=>{
@@ -1357,14 +1361,15 @@ function parentApplicationsPage() {
   const apps = parentApplications()
   const transports = parentTransportRequests()
   const {current,waiting,paymentOpen}=parentRequestSummary()
-  return `${head('APPLICATIONS', '我的申请', '集中查看课程、营队 和校车申请的状态。', '<div class="admin-actions"><button class="button secondary" data-page="messages">联系学校</button><button class="button primary" data-page="courses">添加课程申请</button></div>')}
+  const campEnabled=parentPageEnabled('camp')
+  return `${head('APPLICATIONS', '我的申请', campEnabled?'集中查看课程、营队和校车申请的状态。':'集中查看课程和校车申请的状态。', `<div class="admin-actions">${parentPageEnabled('messages')?'<button class="button secondary" data-page="messages">联系学校</button>':''}<button class="button primary" data-page="courses">添加课程申请</button></div>`)}
     <div class="stat-grid parent-stats">
-      ${stat('审', '当前申请', String(current.length), '课程 / 营队 / 校车', 'gold')}
-      ${stat('◷', '等待学校处理', String(waiting.length), '课程与营队 审核中 / 校车待审批', 'blue')}
+      ${stat('审', '当前申请', String(current.length), campEnabled?'课程 / 营队 / 校车':'课程 / 校车', 'gold')}
+      ${stat('◷', '等待学校处理', String(waiting.length), parentPageEnabled('camp')?'课程与营队 审核中 / 校车待审批':'课程审核中 / 校车待审批', 'blue')}
       ${stat('$', '需要付款', String(paymentOpen.length), '只在对应申请开放', paymentOpen.length ? 'rust' : 'green')}
     </div>
     <section class="card table-card">
-      <div class="section-title"><div><h2>课程与营队 申请</h2><p>每门课程单独审核、单独撤回，历史操作会保留。</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
+      <div class="section-title"><div><h2>${campEnabled?'课程与营队申请':'课程申请'}</h2><p>每门课程单独审核、单独撤回，历史操作会保留。</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
       ${applicationCards(apps)}
     </section>${parentTransportRequestsPanel(transports)}${parentRequestHistoryPanel()}`
 }
@@ -1402,7 +1407,7 @@ function applicationCards(apps) {
       <div class="application-card-actions">
         ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : app.droppedAt ? '<span class="tiny">账单和付款记录可在“账单”中查看，退款请联系学校。</span>' : '<span class="tiny">付款尚未开放。学校确认后会在这张申请卡里显示入口。</span>'}
         <button class="button secondary" data-parent-withdraw="course:${app.id}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.droppedAt ? '已退课' : app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
-        ${app.status==='withdrawn' && canEditChild(app.studentId) ? `<button class="button primary" data-parent-resubmit="course:${app.id}">重新申请</button>` : ''}
+        ${app.status==='withdrawn' && canEditChild(app.studentId) && (parentPageEnabled('camp') || !app.courseIds.some(id=>isCamp(courseById(id)))) ? `<button class="button primary" data-parent-resubmit="course:${app.id}">重新申请</button>` : ''}
       </div>
     </article>`
   }).join('')}</div>`
@@ -2816,6 +2821,7 @@ function syncDemoUrl() {
 function render() {
   if(!isProductionConnected) captureDemoInvoiceVersions()
   applyLocalRouteOverride()
+  S.page=availablePortalPage(S.page,featureContext())
   saveDemoState()
   root.innerHTML = shell()
   bind()
@@ -3038,6 +3044,7 @@ function bind() {
   })
   filterEnrollmentSummary()
   $$('[data-apply]').forEach((button) => button.onclick = () => {
+    if(isCamp(courseById(button.dataset.apply)) && !parentPageEnabled('camp'))return
     if (!requireParentProfileForAction()) return
     if (activeChildren().length && !activeChildren().some(child => canEditChild(child.id))) return toast('当前权限不允许申请或调整课程')
     if (!activeChildren().length) {
