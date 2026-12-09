@@ -1,4 +1,5 @@
 import { config, isProductionConnected } from './src/config.js'
+import { registrationClosedMessage } from './src/registrationPolicy.js'
 import {portalPageAvailable,visiblePortalNavigation,availablePortalPage} from './src/portalFeatures.js'
 import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/courseSchedule.js'
 import { coursePricing, parseTuition } from './src/coursePricing.js'
@@ -49,6 +50,8 @@ import {
   signInWithGoogle,
   signOutParent,
   signUpParent,
+  registrationIsOpen,
+  setRegistrationOpen,
   confirmManualPaymentForApplication,
   finalizeEnrollmentForApplication,
   saveTransportRequest,
@@ -90,6 +93,9 @@ const initialRole = ['parent', 'teacher', 'admin'].includes(requestedRole) ? req
 const initialPage = urlPage || config.defaultPage || (initialRole === 'admin' ? 'admin' : initialRole === 'teacher' ? 'teacher' : 'home')
 
 const S = {
+  registrationSettings: {open:isProductionConnected ? null : true},
+  registrationError: '',
+  registrationSaving: false,
   role: initialRole,
   roles: initialRole === 'teacher' ? ['teacher', 'parent'] : [initialRole],
   page: initialPage,
@@ -836,7 +842,9 @@ function loadingScreen() {
 }
 
 function authScreen() {
-  const isSignup = S.authMode === 'signup'
+  const registrationOpen=S.registrationSettings.open===true && config.environment!=='qa'
+  if(!registrationOpen)S.authMode='login'
+  const isSignup = S.authMode === 'signup' && registrationOpen
   const emailConfirmNotice = isSignup
     ? `<div class="auth-notice" role="note"><strong>请到邮箱完成注册 · Check your email</strong><span>使用邮箱和密码注册后，请打开确认邮件并点击链接，再返回登录。请同时检查 Spam / Junk。Check your inbox and spam folder for the confirmation email. 使用 Google 注册无需另行确认邮件。</span></div>`
     : ''
@@ -846,6 +854,7 @@ function authScreen() {
       <span class="eyebrow">${sectionLabel("PARENT PORTAL")}</span>
       <h1>${isSignup ? '账号注册' : '账号登录'}</h1>
       <p>${isSignup ? '创建家长账号后，需要先完成邮箱确认，才可以登录并提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
+      ${!registrationOpen ? `<div class="auth-notice" role="status"><strong>${config.environment==='qa'?'QA 仅供指定测试人员使用':S.registrationError || (S.registrationSettings.open===null?'正在读取注册状态…':registrationClosedMessage)}</strong><span>已有账号可继续登录；有效的教师和共享家长邀请仍可使用。</span></div>` : ''}
       ${emailConfirmNotice}
       ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱 / Check your email</strong><span>确认邮件已发送至 ${escapeHtml(S.confirmationEmail)}。点击邮件中的确认链接后再登录；也请检查 Spam / Junk。</span></div>` : ''}
       <form id="auth-form" class="auth-form">
@@ -856,7 +865,7 @@ function authScreen() {
       </form>
       <div class="auth-divider"><span>或</span></div>
       <button class="button secondary wide google-auth" data-google-auth type="button"><b>G</b>${isSignup ? '用 Google 注册' : '用 Google 登录'}</button>
-      <button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>
+      ${registrationOpen ? `<button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>` : ''}
       ${!isSignup ? '<a class="text-button auth-toggle" href="/forgot-password">忘记密码？</a>' : ''}
       <p class="tiny">${isProductionConnected ? '如果没有收到确认邮件，请检查垃圾邮件文件夹，或稍后重新注册/联系学校。' : '本地演示 会创建临时家长账号，方便你完整测试注册到申请流程。'}</p>
     </div>
@@ -1118,6 +1127,8 @@ function mapRemoteCourseMessage(message) {
 
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
+  try {S.registrationSettings.open=await registrationIsOpen();S.registrationError=''}
+  catch(error){S.registrationSettings.open=null;S.registrationError=error.message}
   applyPortalIdentity(await getPortalAccess(), true)
   const data = await loadPortalData({ role: S.role, userId: S.user.id })
   S.teachers = data.teachers || []
@@ -1885,9 +1896,14 @@ function adminPage() {
   const enrolled = apps.filter((app) => app.status === 'enrolled').length
   return `${head('ADMIN DASHBOARD', '招生与运营总览', '处理申请、开放付款，并确认报名。', '<button class="button primary" data-page="applications">处理申请</button>')}
     ${termSelector()}
+    ${registrationSettingsPanel()}
     <div class="stat-grid admin-stats">${stat('审', '已提交', String(submitted), '总有效申请', 'gold')}${stat('✓', '已通过', String(accepted), '已通过及之后', 'green')}${stat('$', '已开放付款', String(paymentOpen), '付款开放及之后', 'rust')}${stat('人', '已入班', String(enrolled), '正式报名', 'blue')}</div>
     <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">状态</span></div>${statusCountTimeline({ submitted, accepted, paymentOpen, enrolled })}</div>${adminCourseCapacityPanel()}</section>
     <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>已提交 / 已通过 / 已开放付款 / 已入班</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
+}
+
+function registrationSettingsPanel() {
+  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?'<p class="tiny">QA 的公开注册和 Google 登录另有环境限制，始终仅供指定测试人员使用。</p>':''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
 }
 
 function applicationsPage() {
@@ -2957,6 +2973,17 @@ function bind() {
     render()
   })
   $('#auth-form')?.addEventListener('submit', handleAuthSubmit)
+  $('#registration-settings-form')?.addEventListener('submit',async(event)=>{
+    event.preventDefault()
+    if(S.registrationSaving)return
+    const open=$('#registration-open').checked
+    S.registrationSaving=true;S.registrationError='';render()
+    try {
+      S.registrationSettings.open=isProductionConnected ? await setRegistrationOpen(open) : open
+      toast(open?'已开放新账号注册':'已关闭新账号注册，已有账号可继续登录')
+    } catch(error){S.registrationError=error.message || '保存失败，请重试'}
+    finally{S.registrationSaving=false;render()}
+  })
   $('#teacher-self-profile-form')?.addEventListener('submit', handleMyTeacherProfileSubmit)
   $('#credit-adjust-form')?.addEventListener('submit', handleCreditAdjustment)
   $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
@@ -4592,6 +4619,7 @@ async function handleAuthSubmit(event) {
   const phone = $('#auth-phone')?.value.trim()
   const wasSignup = S.authMode === 'signup'
   try {
+    if(wasSignup && S.registrationSettings.open!==true)throw new Error(registrationClosedMessage)
     if (wasSignup && (!firstName || !lastName)) {
       throw new Error('请填写家长 名字 和 姓氏')
     }
@@ -4639,7 +4667,7 @@ async function handleAuthSubmit(event) {
   } catch (error) {
     S.loading = false
     render()
-    toast(error.message || '登录失败')
+    toast(errorLabel(error.message) || '登录失败')
   }
 }
 
@@ -5282,6 +5310,8 @@ document.addEventListener('visibilitychange', () => {
 })
 
 async function init() {
+  const authCallback=new URLSearchParams(location.hash.slice(1))
+  const callbackError=authCallback.get('error_description') || new URLSearchParams(location.search).get('error_description')
   if (!isProductionConnected) {
     loadDemoState()
     applyLocalRouteOverride({ includePage: true })
@@ -5291,6 +5321,8 @@ async function init() {
   }
 
   try {
+    try {S.registrationSettings.open=await registrationIsOpen();S.registrationError=''}
+    catch(error){S.registrationSettings.open=null;S.registrationError=error.message}
     const { user } = await getAuthState()
     S.user = user
     if (user) {
@@ -5300,6 +5332,7 @@ async function init() {
       applyLocalRouteOverride({ includePage: true })
       if (S.role === 'parent' && parentProfileNeedsCompletion(ownParentProfile())) S.page = 'parent-profile'
     }
+    if(callbackError)toast(callbackError.includes('注册暂未开放')?registrationClosedMessage:errorLabel(callbackError))
   } catch (error) {
     toast(error.message || 'Supabase 连接失败')
   } finally {

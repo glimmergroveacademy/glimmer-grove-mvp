@@ -1,4 +1,5 @@
 import { config, isProductionConnected } from './config.js'
+import { registrationClosedMessage,requireConfirmedEmail } from './registrationPolicy.js'
 import { createClient } from '@supabase/supabase-js'
 import { parseTuition } from './coursePricing.js'
 import { parentViewData } from './portalRoles.js'
@@ -500,6 +501,7 @@ export async function getAuthState() {
   if (!supabase) return { user: null, session: null }
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
+  await requireConfirmedEmail(supabase.auth,{data:{...data,user:data.session?.user}})
   return { user: data.session?.user || null, session: data.session || null }
 }
 
@@ -583,6 +585,7 @@ export async function signInParent(email, password) {
   const supabase = await getSupabase()
   const { data, error } = await supabase.auth.signInWithPassword({ email, password })
   if (error) throw error
+  await requireConfirmedEmail(supabase.auth,{data})
   if (data.user) await ensureCurrentUserProfile(data.user)
   return data
 }
@@ -591,6 +594,7 @@ export async function signUpParent({ email, password, fullName, phone }) {
   if(config.environment==='qa')throw new Error('QA 仅开放给指定测试账号，请联系管理员添加测试人员')
   const values = parentProfileValues(fullName, phone)
   const supabase = await getSupabase()
+  if(!await registrationIsOpen())throw new Error(registrationClosedMessage)
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
@@ -603,10 +607,20 @@ export async function signUpParent({ email, password, fullName, phone }) {
     }
   })
   if (error) throw error
-  if (data.user && data.session) {
-    await ensureParentProfile({ user: data.user, fullName, phone })
-  }
+  await requireConfirmedEmail(supabase.auth,{data})
   return data
+}
+
+export async function registrationIsOpen() {
+  const {data,error}=await (await getSupabase()).rpc('registration_is_open')
+  if(error)throw new Error('暂时无法读取注册状态，请刷新重试。')
+  return data===true
+}
+
+export async function setRegistrationOpen(open) {
+  const {data,error}=await (await getSupabase()).rpc('set_registration_open',{p_open:open})
+  if(error)throw error
+  return data===true
 }
 
 export async function signInWithGoogle() {
