@@ -17,8 +17,8 @@ import { latestPublishedInvoices,publishedInvoiceModel,snapshotInvoiceDocument,v
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
-import { parentProfileNeedsCompletion, parentProfileMissingFields, parentProfileValues, prepareParentAvatar } from './src/parentProfile.js'
-import { emptyEmergencyContact, validateEmergencyContacts, emergencyContactsComplete, studentEmergencyContacts, newChildEmergencyContacts } from './src/emergencyContacts.js'
+import { parentProfileNeedsCompletion, parentProfileMissingFields, parentProfileValues, prepareParentAvatar, parentProfileVisitPending } from './src/parentProfile.js'
+import { emptyEmergencyContact, validateEmergencyContacts, emergencyContactsComplete, studentEmergencyContacts, newChildEmergencyContacts, sameEmergencyContact, mergeProfileEmergencyContacts } from './src/emergencyContacts.js'
 import { parentPermissionLabels, parentPermissionLabel, parentCanEdit, parentCanPay, childPermission } from './src/parentPermissions.js'
 import { nextMondayISO, homeworkWeekISO, homeworkAccept, homeworkIsPublished, validateHomeworkFiles, validateHomeworkDetails } from './src/homework.js'
 import { studentStampLabels,studentStampChanges,formatStudentStampTime,transportSchoolNames } from './src/studentAudit.js'
@@ -41,6 +41,7 @@ import {
   saveMyTeacherProfile,
   saveMyParentProfile,
   saveMyEmergencyContacts,
+  markMyParentProfileViewed,
   parentAvatarUrl,
   publishTeacherHomework,
   downloadTeacherHomework,
@@ -1205,43 +1206,58 @@ async function refreshRemoteData() {
 }
 
 function emergencyContactRows(editorId, contacts, readonly = false) {
-  return contacts.map((contact,index) => `<div class="contact-row" role="row" ${Number.isInteger(contact.familyContactIndex) ? `data-family-contact-index="${contact.familyContactIndex}"` : ''}>${[['name','姓名',200],['phone','电话',60],['relationship','关系',100]].map(([key,label,max]) => `<label role="cell"><span class="contact-field-label">${label}</span><input class="field-input" data-contact-field="${key}" id="${editorId}-${key}-${index}" aria-label="第 ${index+1} 位紧急联系人${label}" type="${key === 'phone' ? 'tel' : 'text'}" required maxlength="${max}" value="${escapeHtml(contact[key] || '')}" ${readonly ? 'disabled' : ''}></label>`).join('')}<div class="contact-row-action" role="cell">${!readonly && contacts.length>1 ? `<button class="button secondary compact-action" type="button" data-contact-remove="${index}" aria-label="移除第 ${index+1} 位紧急联系人">移除</button>` : ''}</div></div>`).join('')
+  const family=editorId==='parent-emergency'
+  const defaults=newChildEmergencyContacts(ownParentProfile() || {})
+  return contacts.map((contact,index)=>{
+    const stored=defaults.some(value=>sameEmergencyContact(value,contact))
+    const fields=[['name','姓名',200],['phone','电话',60],['relationship','关系',100]].map(([key,label,max])=>
+      '<label role="cell"><span class="contact-field-label">'+label+'</span><input class="field-input" data-contact-field="'+key+'" id="'+editorId+'-'+key+'-'+index+'" aria-label="第 '+(index+1)+' 位紧急联系人'+label+'" type="'+(key==='phone'?'tel':'text')+'" required maxlength="'+max+'" value="'+escapeHtml(contact[key] || '')+'" '+(readonly?'disabled':'')+'></label>').join('')
+    const remove=!readonly&&(family||contacts.length>1)?'<button class="button secondary compact-action" type="button" data-contact-remove="'+index+'" aria-label="移除第 '+(index+1)+' 位紧急联系人">'+(family?'删除':'移除')+'</button>':''
+    const save=!readonly&&editorId==='student-emergency'?'<label class="contact-save-profile" '+(stored?'hidden':'')+'><input type="checkbox" data-save-profile-contact '+(contact.saveToProfile&&!stored?'checked':'')+'>同时保存到我的资料</label>':''
+    return '<div class="contact-row" role="row" '+(Number.isInteger(contact.familyContactIndex)?'data-family-contact-index="'+contact.familyContactIndex+'"':'')+'>'+fields+'<div class="contact-row-action" role="cell">'+remove+save+'</div></div>'
+  }).join('')
 }
-
-function emergencyContactSummary(student) {
-  return studentEmergencyContacts(student).map(contact => [contact.name,contact.relationship,contact.phone].filter(Boolean).map(escapeHtml).join(' · ')).join('<br>') || '未填写'
-}
+const emergencyContactsText = contacts => contacts.map(contact => [contact.name,contact.relationship,contact.phone].filter(Boolean).map(escapeHtml).join(' · ')).join('<br>') || '未填写'
 
 function emergencyContactEditor(id, values, readonly = false) {
-  const contacts = Array.isArray(values) && values.length ? values : [emptyEmergencyContact()]
-  return `<div id="${id}" class="emergency-contact-editor" data-contact-editor data-readonly="${readonly}"><div role="table" aria-label="紧急联系人表格"><div class="contact-table-head" role="row"><span role="columnheader">姓名</span><span role="columnheader">电话</span><span role="columnheader">关系</span><span role="columnheader">操作</span></div><div class="contact-rows" role="rowgroup">${emergencyContactRows(id,contacts,readonly)}</div></div>${readonly ? '' : `<button class="button secondary" type="button" data-contact-add ${contacts.length>=3 || !emergencyContactsComplete(contacts) ? 'hidden' : ''}>＋ 添加紧急联系人</button>`}<p class="muted tiny">至少 1 位，最多 3 位；每位的姓名、电话、关系均必填。</p></div>`
+  const optional=id==='parent-emergency'
+  const contacts=Array.isArray(values)&&values.length?values:optional?[]:[emptyEmergencyContact()]
+  return '<div id="'+id+'" class="emergency-contact-editor" data-contact-editor data-readonly="'+readonly+'"><div role="table" aria-label="紧急联系人表格"><div class="contact-table-head" role="row"><span role="columnheader">姓名</span><span role="columnheader">电话</span><span role="columnheader">关系</span><span role="columnheader">操作</span></div><div class="contact-rows" role="rowgroup">'+emergencyContactRows(id,contacts,readonly)+'</div></div>'+(readonly?'':'<button class="button secondary" type="button" data-contact-add '+(contacts.length>=3||(contacts.length>0&&!emergencyContactsComplete(contacts))?'hidden':'')+'>＋ 添加紧急联系人</button>')+'<p class="muted tiny">'+(optional?'选填，最多 3 位；添加时姓名、电话、关系均必填。删除后请保存，不影响已保存的学生档案。':'至少 1 位，最多 3 位；每位的姓名、电话、关系均必填。')+'</p></div>'
 }
 
 function rawEmergencyContacts(editor) {
-  return Array.from(editor.querySelectorAll('.contact-row')).map(row => ({...Object.fromEntries(['name','phone','relationship'].map(key => [key,row.querySelector(`[data-contact-field="${key}"]`).value])),...(row.hasAttribute('data-family-contact-index') ? {familyContactIndex:Number(row.dataset.familyContactIndex)} : {})}))
+  return Array.from(editor.querySelectorAll('.contact-row')).map(row=>({...Object.fromEntries(['name','phone','relationship'].map(key=>[key,row.querySelector('[data-contact-field="'+key+'"]').value])),saveToProfile:row.querySelector('[data-save-profile-contact]')?.checked===true,...(row.hasAttribute('data-family-contact-index')?{familyContactIndex:Number(row.dataset.familyContactIndex)}:{})}))
 }
 
 function bindEmergencyContactEditors() {
-  $$('[data-contact-editor]').forEach(editor => {
-    if (editor.dataset.bound || editor.dataset.readonly === 'true') return
-    editor.dataset.bound = 'true'
-    const update = () => {
-      const values = rawEmergencyContacts(editor)
-      editor.querySelector('[data-contact-add]').hidden = values.length>=3 || !emergencyContactsComplete(values)
+  $$('[data-contact-editor]').forEach(editor=>{
+    if(editor.dataset.bound||editor.dataset.readonly==='true')return
+    editor.dataset.bound='true'
+    const update=()=>{
+      const values=rawEmergencyContacts(editor)
+      editor.querySelector('[data-contact-add]').hidden=values.length>=3||(values.length>0&&!emergencyContactsComplete(values))
+      if(editor.id==='student-emergency'){
+        const family=newChildEmergencyContacts(ownParentProfile() || {})
+        editor.querySelectorAll('.contact-row').forEach((row,index)=>{
+          const contact=values[index]
+          if(row.hasAttribute('data-family-contact-index')&&!sameEmergencyContact(contact,family[Number(row.dataset.familyContactIndex)]))delete row.dataset.familyContactIndex
+          const checkbox=row.querySelector('[data-save-profile-contact]')
+          const stored=family.some(value=>sameEmergencyContact(value,contact))
+          if(checkbox){checkbox.closest('label').hidden=stored;if(stored)checkbox.checked=false}
+        })
+      }
     }
-    editor.addEventListener('input',() => { const form=editor.closest('form');if(form) form.dataset.dirty='true';update() })
-    editor.addEventListener('click',event => {
-      const add = event.target.closest('[data-contact-add]')
-      const remove = event.target.closest('[data-contact-remove]')
-      const values = rawEmergencyContacts(editor)
-      if (add && values.length<3 && emergencyContactsComplete(values)) values.push(emptyEmergencyContact())
-      else if (remove && values.length>1) values.splice(Number(remove.dataset.contactRemove),1)
+    editor.addEventListener('input',()=>{const form=editor.closest('form');if(form)form.dataset.dirty='true';update();editor.dispatchEvent(new Event('contacts-changed'))})
+    editor.addEventListener('click',event=>{
+      const add=event.target.closest('[data-contact-add]'),remove=event.target.closest('[data-contact-remove]')
+      const values=rawEmergencyContacts(editor)
+      if(add&&values.length<3&&(!values.length||emergencyContactsComplete(values)))values.push(emptyEmergencyContact())
+      else if(remove&&(values.length>1||editor.id==='parent-emergency'))values.splice(Number(remove.dataset.contactRemove),1)
       else return
-      const form=editor.closest('form');if(form) form.dataset.dirty='true'
-      editor.querySelector('.contact-rows').innerHTML = emergencyContactRows(editor.id,values)
-      update()
-      editor.dispatchEvent(new Event('contacts-changed'))
-      if (add) editor.querySelectorAll('[data-contact-field="name"]')[values.length-1]?.focus()
+      const form=editor.closest('form');if(form)form.dataset.dirty='true'
+      editor.querySelector('.contact-rows').innerHTML=emergencyContactRows(editor.id,values)
+      update();editor.dispatchEvent(new Event('contacts-changed'))
+      if(add)editor.querySelectorAll('[data-contact-field="name"]')[values.length-1]?.focus()
     })
   })
 }
@@ -1280,9 +1296,11 @@ function parentProfilePage() {
   if (!S.user) return '<section class="card"><p class="muted">请先登录后修改家长资料。</p></section>'
   const profile = ownParentProfile() || {}
   const needsCompletion = parentProfileNeedsCompletion(profile)
+  const firstVisit=parentProfileVisitPending(profile)
   const missing = parentProfileMissingFields(profile)
   const email = S.user.email || profile.email || ''
   return `${head('MY PROFILE', '我的资料', needsCompletion ? '请先完善以下基本资料。' : '修改家长资料；老师档案和已有孩子资料会保留。')}
+    ${firstVisit ? '<section class="auth-notice" role="status"><strong>欢迎使用家长端，请先浏览我的资料</strong><span>基本资料已在注册时填写。紧急联系人、共享家长和头像可以稍后添加；浏览后点击页面下方的“我已浏览，继续使用”。如有修改，请先保存。</span></section>' : ''}
     ${needsCompletion ? `<section class="profile-required-alert" role="alert"><span class="profile-alert-icon" aria-hidden="true">!</span><div><h2>请完善信息并保存后继续</h2><p>必填资料：姓名、电话、邮箱。当前待完善：<strong>${missing.join('、')}</strong>。</p><button class="button primary compact-action" type="button" id="complete-parent-profile">去完善资料</button></div></section>` : ''}
     <section class="card parent-profile-card"><form class="auth-form" id="parent-profile-form">
       <div class="parent-avatar-editor"><div class="parent-avatar-preview" id="parent-avatar-preview"></div><div><label class="button secondary" for="parent-avatar-file">选择头像</label><input id="parent-avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden><button class="button secondary" type="button" id="parent-avatar-remove">移除头像</button><p class="muted">支持 JPG、PNG、WebP，图片不超过 10 MB。</p></div></div>
@@ -1299,9 +1317,9 @@ function parentProfilePage() {
     ${S.parentSharingAccounts.length ? `<h3>共享家长</h3><ul>${S.parentSharingAccounts.map(account => {
       const ids = [...(account.student_ids || []), ...(account.received_student_ids || [])]
       const children = S.students.filter(child => ids.includes(child.id)).map(child => escapeHtml(child.name)).join('、')
-      return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
+      return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除共享家长</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
     }).join('')}</ul>` : ''}</section>
-    <section class="card parent-profile-card"><h2>紧急联系人</h2><p class="muted">至少一位，最多三位。保存后作为家庭默认联系人，新增孩子时自动带入，孩子档案可单独修改。</p><form class="auth-form" id="parent-emergency-form">${emergencyContactEditor('parent-emergency',profile.emergency_contacts || [])}<button class="button primary" type="submit">保存紧急联系人</button></form></section>`
+    <section class="card parent-profile-card"><h2>紧急联系人</h2><p class="muted">家庭默认联系人选填，最多三位。可以随时添加或删除；学生档案仍须至少一位联系人，保存的学生资料不会随家庭默认变动。</p><form class="auth-form" id="parent-emergency-form">${emergencyContactEditor('parent-emergency',profile.emergency_contacts || [])}<button class="button primary" type="submit">保存紧急联系人</button></form></section>${firstVisit ? `<section class="card parent-profile-card"><button class="button primary" type="button" id="parent-profile-reviewed" ${needsCompletion?'disabled':''}>我已浏览，继续使用</button></section>` : ''}`
 }
 
 function parentInvitationHistory(email) {
@@ -2442,7 +2460,7 @@ function studentModal(student = {}) {
       <p class="muted tiny">请填写当前年级。每年 8 月 1 日自动升一级，Grade 5 后标记为“已毕业”。</p>
       <label>学校<select class="field-input" id="profile-student-school" required><option value="">请选择学校</option>${schoolOptions}<option value="__other__" ${isOtherSchool ? 'selected' : ''}>Others / 其他学校</option></select></label>
       <label id="other-school-field" ${isOtherSchool ? '' : 'hidden'}>学校名称<input class="field-input" id="profile-student-other-school" value="${isOtherSchool ? escapeHtml(selectedSchool) : ''}" ${isOtherSchool ? 'required' : ''}></label>
-      <div><h3>紧急联系人</h3><p class="muted">${editable ? '可勾选“我的资料”中已保存的联系人，也可在下方填写或修改。' : ''}该孩子的联系人单独保存，不会修改家庭默认或其他孩子。</p>${editable && familyContacts.length ? `<fieldset class="sharing-options" id="student-family-contacts"><legend>从我的紧急联系人中选择</legend>${familyContacts.map((contact,index) => `<label><input type="checkbox" data-family-contact="${index}" ${matched.has(index) ? 'checked' : ''}>${escapeHtml(contact.name)} · ${escapeHtml(contact.relationship)}</label>`).join('')}</fieldset>` : editable ? '<p class="muted">“我的资料”中暂无已保存的紧急联系人，可先在下方填写。</p>' : ''}${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
+      <div><h3>紧急联系人</h3><p class="muted">${editable ? '可勾选“我的资料”中已保存的联系人，也可在下方填写或修改。' : ''}该孩子的联系人单独保存；手动添加时可勾选同步保存到我的资料，不会修改其他孩子。</p>${editable && familyContacts.length ? `<fieldset class="sharing-options" id="student-family-contacts"><legend>从我的紧急联系人中选择</legend>${familyContacts.map((contact,index) => `<label><input type="checkbox" data-family-contact="${index}" ${matched.has(index) ? 'checked' : ''}>${escapeHtml(contact.name)} · ${escapeHtml(contact.relationship)}</label>`).join('')}</fieldset>` : editable ? '<p class="muted">“我的资料”中暂无已保存的紧急联系人，可先在下方填写。</p>' : ''}${emergencyContactEditor('student-emergency',contacts,!editable)}</div>
       <div class="form-grid"><label>儿医姓名 / 诊所（必填）<input class="field-input" id="profile-pediatrician" required value="${escapeHtml(student.pediatrician || '')}"></label><label>儿医联系电话（必填）<input class="field-input" id="profile-pediatrician-phone" type="tel" required value="${escapeHtml(student.pediatricianPhone || '')}"></label></div>
       <label>过敏信息（必填；没有请填“无”或 None）<textarea class="demo-textarea" id="profile-student-allergies" required placeholder="没有请填写“无”或 None">${escapeHtml(student.allergies || '')}</textarea></label>
       <label>其他注意事项<textarea class="demo-textarea" id="profile-student-notes">${escapeHtml(student.notes || '')}</textarea></label>
@@ -2844,6 +2862,7 @@ function render() {
   if(!isProductionConnected) captureDemoInvoiceVersions()
   applyLocalRouteOverride()
   S.page=availablePortalPage(S.page,featureContext())
+  if(S.role==='parent'&&S.user&&parentProfileVisitPending(ownParentProfile()))S.page='parent-profile'
   saveDemoState()
   root.innerHTML = shell()
   bind()
@@ -2930,6 +2949,14 @@ function bind() {
   $$('[data-child-delete]').forEach(button => button.onclick = () => openChildDeletion(button.dataset.childDelete))
   bindEmergencyContactEditors()
   $('#parent-emergency-form')?.addEventListener('submit',handleEmergencyContactsSubmit)
+  $('#parent-profile-reviewed')?.addEventListener('click',async event=>{
+    const button=event.currentTarget
+    button.disabled=true
+    try {
+      ownParentProfile().parent_profile_viewed_at=isProductionConnected?await markMyParentProfileViewed():new Date().toISOString()
+      S.page='home';render()
+    }catch(error){toast(error.message || '暂时无法保存浏览状态，请重试');button.disabled=false}
+  })
   $('#complete-parent-profile')?.addEventListener('click',() => {
     const missing = parentProfileMissingFields(ownParentProfile())
     const input = $(missing.includes('姓名') ? '#parent-profile-name' : missing.includes('电话') ? '#parent-profile-phone' : '#parent-profile-submit')
@@ -3835,12 +3862,12 @@ async function handleEmergencyContactsSubmit(event) {
   const button = event.currentTarget.querySelector('[type="submit"]')
   const basicSave = $('#parent-profile-submit')
   try {
-    const values = validateEmergencyContacts(rawEmergencyContacts($('#parent-emergency')))
+    const values = validateEmergencyContacts(rawEmergencyContacts($('#parent-emergency')).filter(contact=>['name','phone','relationship'].some(key=>contact[key].trim())),{allowEmpty:true})
     S.parentProfileSaving = true; button.disabled = true; if (basicSave) basicSave.disabled = true
     const contacts = isProductionConnected ? await saveMyEmergencyContacts(values) : values
     ownParentProfile().emergency_contacts = contacts
     S.parentProfileSaving = false; S.page = 'parent-profile'; render()
-    toast('紧急联系人已保存，新增孩子时将自动带入')
+    toast('紧急联系人已保存，已建立的孩子档案不会改变')
   } catch (error) { toast(error.message || '紧急联系人保存失败'); button.disabled = false; if (basicSave) basicSave.disabled = false }
   finally {S.parentProfileSaving=false}
 }
@@ -4480,13 +4507,17 @@ async function handleStudentSubmit(event) {
     if (!firstName || !lastName || !student.grade || !student.school) throw new Error('请填写孩子 名字、姓氏、年级和学校')
     if (student.reviewTermId && !student.confirmReview) throw new Error('请核对资料并勾选本学期确认后再保存')
     if (!student.pediatrician || !student.pediatricianPhone || !student.allergies) throw new Error('请填写儿医姓名／诊所、儿医联系电话和过敏信息；没有过敏请填写“无”或 None')
-    const contacts = validateEmergencyContacts(rawEmergencyContacts($('#student-emergency')))
+    const rawContacts=rawEmergencyContacts($('#student-emergency'))
+    const contacts = validateEmergencyContacts(rawContacts)
+    const profileContacts=validateEmergencyContacts(rawContacts.filter(contact=>contact.saveToProfile),{allowEmpty:true})
+    const profileDefaults=profileContacts.length?mergeProfileEmergencyContacts(ownParentProfile()?.emergency_contacts || [],profileContacts):null
     Object.assign(student,{emergencyContacts:contacts,emergencyContact:contacts[0].name,emergencyPhone:contacts[0].phone,emergencyRelationship:contacts[0].relationship})
     const sharedEmails = $('#student-sharing-options') ? $$('[name="student-share-email"]:checked').map(input => input.value) : null
     if (isProductionConnected) {
-      await saveStudentProfile({ student, sharedEmails })
+      await saveStudentProfile({ student, sharedEmails, profileContacts })
       await refreshRemoteData()
     } else {
+      if(profileContacts.length)ownParentProfile().emergency_contacts=profileDefaults
       const existing = S.students.find((item) => item.id === student.id)
       const payload = {
         id: student.id || `stu-${Math.floor(Math.random() * 9000 + 1000)}`,

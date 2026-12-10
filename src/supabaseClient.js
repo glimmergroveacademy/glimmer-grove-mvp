@@ -27,7 +27,7 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('courses').select('*, terms(name, season, year, billing_months)').order('created_at'),
     supabase.from('teachers').select('*').order('full_name'),
     supabase.from('terms').select('*').order('starts_on', { ascending: false }),
-    supabase.from('profiles').select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at, emergency_contacts'),
+    supabase.from('profiles').select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at, emergency_contacts, parent_profile_viewed_at'),
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
@@ -210,7 +210,7 @@ export async function confirmStudentDeletion(studentId,name) {
   return data
 }
 
-export async function saveStudentProfile({ student, sharedEmails = null }) {
+export async function saveStudentProfile({ student, sharedEmails = null, profileContacts = [] }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
@@ -237,7 +237,8 @@ export async function saveStudentProfile({ student, sharedEmails = null }) {
     notes: student.notes || ''
   }
 
-  const { data, error } = await supabase.rpc('save_my_student', { p_student: payload, p_shared_emails: sharedEmails })
+  const additions=validateEmergencyContacts(profileContacts,{allowEmpty:true})
+  const { data, error } = await supabase.rpc(additions.length?'save_my_student_with_profile_contacts':'save_my_student', { p_student: payload, p_shared_emails: sharedEmails,...(additions.length?{p_profile_contacts:additions}:{}) })
   if (error) throw error
   return data
 }
@@ -551,7 +552,7 @@ export async function ensureCurrentUserProfile(user) {
 
   const { data: profile, error } = await supabase
     .from('profiles')
-    .select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at, emergency_contacts')
+    .select('id, role, full_name, email, phone, avatar_path, parent_profile_completed_at, emergency_contacts, parent_profile_viewed_at')
     .eq('id', user.id)
     .maybeSingle()
   if (error) throw error
@@ -679,9 +680,15 @@ export async function parentAvatarUrl(path) {
 }
 
 export async function saveMyEmergencyContacts(contacts) {
-  const values = validateEmergencyContacts(contacts)
+  const values = validateEmergencyContacts(contacts,{allowEmpty:true})
   const { data,error } = await (await getSupabase()).rpc('save_my_emergency_contacts', {p_contacts:values})
   if (error) throw error
+  return data
+}
+
+export async function markMyParentProfileViewed() {
+  const {data,error}=await (await getSupabase()).rpc('mark_my_parent_profile_viewed')
+  if(error)throw error
   return data
 }
 

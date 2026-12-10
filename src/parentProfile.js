@@ -2,6 +2,8 @@ export function parentProfileNeedsCompletion(profile) {
   return parentProfileMissingFields(profile).length > 0
 }
 
+export const parentProfileVisitPending=profile=>Boolean(profile)&&!profile.parent_profile_viewed_at
+
 export function parentProfileMissingFields(profile) {
   return [['full_name','姓名'],['phone','电话'],['email','邮箱']].filter(([key]) => !profile?.[key]?.trim()).map(([,label]) => label)
 }

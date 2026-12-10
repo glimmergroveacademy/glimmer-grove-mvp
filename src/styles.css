@@ -217,3 +217,6 @@
 .qa-environment-banner{position:sticky;top:0;z-index:100;min-height:42px;display:flex;align-items:center;justify-content:center;padding:8px 14px;background:#f6d884;color:#49390d;text-align:center;font-size:13px;font-weight:700}body:has(.qa-environment-banner) .sidebar{top:42px}body:has(.qa-environment-banner) .topbar{top:42px}
 
 .home-overview.single-panel{grid-template-columns:minmax(0,1fr)}
+.contact-row-action{display:flex;flex-direction:column;align-items:flex-start;gap:.5rem}
+.contact-save-profile:not([hidden]){display:flex;align-items:flex-start;gap:.4rem;font-size:.8rem;font-weight:500;line-height:1.4}
+.contact-save-profile input[type=checkbox]{flex:none;width:1rem;height:1rem;margin:.1rem 0 0}
