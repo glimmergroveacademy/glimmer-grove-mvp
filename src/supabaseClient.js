@@ -1,5 +1,6 @@
 import { config, isProductionConnected } from './config.js'
 import { registrationClosedMessage,requireConfirmedEmail } from './registrationPolicy.js'
+import {requestParentRegistration,registrationPasswordRequired} from './registrationCompletion.js'
 import { createClient } from '@supabase/supabase-js'
 import { parseTuition } from './coursePricing.js'
 import { parentViewData } from './portalRoles.js'
@@ -502,6 +503,10 @@ export async function getAuthState() {
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
   await requireConfirmedEmail(supabase.auth,{data:{...data,user:data.session?.user}})
+  if(data.session && await registrationPasswordRequired(supabase)) {
+    window.location.replace('/complete-registration')
+    throw new Error('请先设置并确认登录密码，完成注册。')
+  }
   return { user: data.session?.user || null, session: data.session || null }
 }
 
@@ -590,25 +595,11 @@ export async function signInParent(email, password) {
   return data
 }
 
-export async function signUpParent({ email, password, fullName, phone }) {
+export async function signUpParent({ email, fullName, phone }) {
   if(config.environment==='qa')throw new Error('QA 仅开放给指定测试账号，请联系管理员添加测试人员')
-  const values = parentProfileValues(fullName, phone)
   const supabase = await getSupabase()
   if(!await registrationIsOpen())throw new Error(registrationClosedMessage)
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: {
-        full_name: values.fullName,
-        phone: values.phone,
-        role: 'parent'
-      }
-    }
-  })
-  if (error) throw error
-  await requireConfirmedEmail(supabase.auth,{data})
-  return data
+  return requestParentRegistration(supabase,{email,fullName,phone,siteUrl:window.location.origin})
 }
 
 export async function registrationIsOpen() {

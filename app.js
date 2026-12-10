@@ -846,22 +846,22 @@ function authScreen() {
   if(!registrationOpen)S.authMode='login'
   const isSignup = S.authMode === 'signup' && registrationOpen
   const emailConfirmNotice = isSignup
-    ? `<div class="auth-notice" role="note"><strong>请到邮箱完成注册 · Check your email</strong><span>使用邮箱和密码注册后，请打开确认邮件并点击链接，再返回登录。请同时检查 Spam / Junk。Check your inbox and spam folder for the confirmation email. 使用 Google 注册无需另行确认邮件。</span></div>`
+    ? `<div class="auth-notice" role="note"><strong>验证邮箱后设置密码</strong><span>填写姓名、电话和邮箱后，我们会发送验证链接。请从邮件进入，设置密码并再次确认，两次一致后完成注册。没有收到邮件时，请检查垃圾邮件文件夹。使用 Google 注册无需设置密码。</span></div>`
     : ''
   return `<div class="auth-shell">
     <div class="auth-card">
       ${brand()}
       <span class="eyebrow">${sectionLabel("PARENT PORTAL")}</span>
       <h1>${isSignup ? '账号注册' : '账号登录'}</h1>
-      <p>${isSignup ? '创建家长账号后，需要先完成邮箱确认，才可以登录并提交孩子申请。' : '登录后可以查看申请和付款状态。'}</p>
+      <p>${isSignup ? '先验证邮箱，再设置登录密码。' : '登录后可以查看申请和付款状态。'}</p>
       ${!registrationOpen ? `<div class="auth-notice" role="status"><strong>${config.environment==='qa'?'QA 仅供指定测试人员使用':S.registrationError || (S.registrationSettings.open===null?'正在读取注册状态…':registrationClosedMessage)}</strong><span>已有账号可继续登录；有效的教师和共享家长邀请仍可使用。</span></div>` : ''}
       ${emailConfirmNotice}
-      ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱 / Check your email</strong><span>确认邮件已发送至 ${escapeHtml(S.confirmationEmail)}。点击邮件中的确认链接后再登录；也请检查 Spam / Junk。</span></div>` : ''}
+      ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱</strong><span>验证邮件已发送至 ${escapeHtml(S.confirmationEmail)}。请点击邮件中的链接设置密码，两次密码一致后完成注册；也请检查垃圾邮件文件夹。</span></div>` : ''}
       <form id="auth-form" class="auth-form">
         ${isSignup ? '<div class="form-grid"><label>家长的名<input id="auth-first-name" required autocomplete="given-name" placeholder="名字"></label><label>家长的姓<input id="auth-last-name" required autocomplete="family-name" placeholder="姓氏"></label></div><label>电话（必填）<input id="auth-phone" type="tel" required autocomplete="tel" maxlength="60" placeholder="联系电话"></label>' : ''}
         <label>邮箱<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
-        <label>密码<input id="auth-password" required type="password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" minlength="6" placeholder="至少 6 位"></label>
-        <button class="button primary wide" type="submit">${isSignup ? '注册' : '登录'}</button>
+        ${!isSignup ? '<label>密码<input id="auth-password" required type="password" autocomplete="current-password" minlength="6" placeholder="登录密码"></label>' : ''}
+        <button class="button primary wide" type="submit">${isSignup ? '发送邮箱验证链接' : '登录'}</button>
       </form>
       <div class="auth-divider"><span>或</span></div>
       <button class="button secondary wide google-auth" data-google-auth type="button"><b>G</b>${isSignup ? '用 Google 注册' : '用 Google 登录'}</button>
@@ -4645,7 +4645,7 @@ async function handleAuthSubmit(event) {
     S.loading = true
     render()
     const result = S.authMode === 'signup'
-      ? await signUpParent({ email, password, fullName, phone })
+      ? await signUpParent({ email, fullName, phone })
       : await signInParent(email, password)
     S.user = result.session?.user || (result.session ? result.user : null)
     if (!result.session) {
@@ -4653,7 +4653,7 @@ async function handleAuthSubmit(event) {
       S.authMode = 'login'
       S.confirmationEmail = email
       render()
-      toast('注册成功。请打开邮箱点击确认链接，然后再登录')
+      toast('验证邮件已发送，请从邮件链接设置并确认密码。')
       return
     }
     const profile = await ensureCurrentUserProfile(S.user)
