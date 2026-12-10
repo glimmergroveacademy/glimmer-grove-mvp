@@ -222,3 +222,5 @@
 .contact-save-profile input[type=checkbox]{flex:none;width:1rem;height:1rem;margin:.1rem 0 0}
 
 .check-row input[type="checkbox"]:disabled{accent-color:#8a918f;filter:grayscale(1);opacity:.65;cursor:not-allowed}
+
+.course-fees-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.course-fees-grid>label{min-width:0}.course-fees-grid .field-input{width:100%;min-width:0}@media(max-width:560px){.course-fees-grid{grid-template-columns:minmax(0,1fr)}}
