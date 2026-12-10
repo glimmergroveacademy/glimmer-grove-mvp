@@ -1,6 +1,6 @@
 # QA 注册发信设置
 
-目标只有 QA：Supabase `jkboexrgrmdrejabbood`，网址 `https://glimmer-grove-qa.vercel.app`。生产配置不随此操作改变，Vercel 所有部署的登录保护继续开启。
+目标只有 QA：Supabase `jkboexrgrmdrejabbood`，网址 `https://glimmer-grove-qa.vercel.app`。生产配置不随此操作改变。按用户 2026-12-10 的明确要求，QA 已取消 Vercel 登录保护；应用账号登录、测试邮箱名单和数据库权限规则继续生效，邮件验证链接可直接打开。
 
 ## 发信服务
 
