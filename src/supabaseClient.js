@@ -1,3 +1,4 @@
+import {parseCourseCapacity} from './courseCapacity.js'
 import { config, isProductionConnected } from './config.js'
 import { registrationClosedMessage,requireConfirmedEmail } from './registrationPolicy.js'
 import {requestParentRegistration,registrationPasswordRequired} from './registrationCompletion.js'
@@ -367,7 +368,7 @@ export async function saveCourse(course) {
     semester_tuition_cents: Math.round(pricing.semester * 100),
     monthly_tuition_cents: pricing.monthly == null ? null : Math.round(pricing.monthly * 100),
     ...Object.fromEntries(['book','material','clothing'].flatMap(key=>[[key+'_fee_cents',Math.round(Number(course[key+'Fee'] || 0)*100)],[key+'_fee_required',Number(course[key+'Fee'] || 0)>0 && course[key+'FeeRequired']===true]])),
-    capacity: Number(course.capacity || 12),
+    capacity: parseCourseCapacity(course.capacity),
     status: course.status || 'open',
     updated_at: new Date().toISOString()
   }

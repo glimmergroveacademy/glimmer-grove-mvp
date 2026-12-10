@@ -2,6 +2,7 @@ import { config, isProductionConnected } from './src/config.js'
 import { registrationClosedMessage } from './src/registrationPolicy.js'
 import {portalPageAvailable,visiblePortalNavigation,availablePortalPage} from './src/portalFeatures.js'
 import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/courseSchedule.js'
+import {courseCapacity,parseCourseCapacity} from './src/courseCapacity.js'
 import {courseFeeTypes,courseFees,selectedCourseFees,validateCourseFees} from './src/courseFees.js'
 import { coursePricing, parseTuition } from './src/coursePricing.js'
 import { copyableTermIds } from './src/courseCopy.js'
@@ -933,14 +934,13 @@ function mapRemoteCourse(course) {
     endsAt: course.ends_at?.slice(0, 5) || '',
     location: course.location || '',
     status: courseStatus(course),
-    capacity: course.capacity || 12,
+    capacity: course.capacity ?? 12,
     time: time || '时间待定',
     term,
     billingMonths: Number(course.terms?.billing_months || course.billing_months || 4.5),
     price: (course.tuition_cents || 0) / 100,
     semesterTuition: coursePricing(course).semester,
     monthlyTuition: coursePricing(course).monthly,
-    seats: Math.max(0, (course.capacity || 12) - 1),
     color: courseVisual({ cat: course.category }).color,
     icon: courseVisual({ cat: course.category }).icon,
     desc: course.description || '课程介绍即将更新。',
@@ -1518,7 +1518,7 @@ function courseEnrollmentSummary(courseList) {
     const courseApps = filteredApplications().filter((app) => app.courseIds.includes(group.course.id))
     const pending = courseApps.filter((app) => ['submitted', 'under_review', 'waitlisted'].includes(app.status)).length
     const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
-    const enrolled = S.enrollments.filter((enrollment) => enrollment.courseId === group.course.id && termMatches(enrollment)).length
+    const enrolled = courseCapacity(group.course,S.applications,S.enrollments).enrolled
     const status = courseStatus(group.course)
     return [escapeHtml(group.subject), group.grades.slice().sort(compareGrades).map(gradeLabel).join(' / ') || '所有年级', String(courseApps.length), String(pending), String(accepted), String(enrolled), `<span class="status ${status === 'deleted' ? 'deleted' : status === 'open' ? 'paid' : 'pending'}">${escapeHtml(statusLabel(status))}</span>`]
   })
@@ -1557,6 +1557,7 @@ function courseCard(course) {
   const open = courseStatus(course) === 'open'
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
+  const seats = courseCapacity(course,S.applications,S.enrollments)
   const billingNote = courseAllowsMonthly(course)
     ? `${course.term} · 可按月或整学期付款${courseFees(course).map(fee=>` · ${fee.label} ${usd(fee.amount)}（${fee.required?'必购':'可选'}）`).join('')}`
     : `${course.term} · 整学期价格${courseFees(course).map(fee=>` · ${fee.label} ${usd(fee.amount)}（${fee.required?'必购':'可选'}）`).join('')}`
@@ -1567,7 +1568,7 @@ function courseCard(course) {
       <div class="course-footer"><div><strong>${usd(courseSemesterTuition(course, months))} / 学期</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseMonthlyTuition(course))} / 月</strong>` : ''}<small>${billingNote}</small></div>
         ${S.role === 'admin' ? deleted ? '<div class="admin-actions"><span class="status deleted">已删除</span></div>' : `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? '开放报名' : '已关闭'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : deleted ? '' : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>
-      ${S.role === 'admin' && !deleted ? `<div class="seats"><span style="width:${100 - course.seats * 7}%"></span><small>剩余 ${course.seats} 个名额</small></div>` : ''}
+      ${S.role === 'admin' && !deleted ? `<div class="seats"><span style="width:${seats.percent}%"></span><small title="审核通过或正式入班后占用名额；待审核、候补、撤回及退课不占名额">剩余 ${seats.remaining} 个名额（已占 ${seats.occupied} / 共 ${seats.capacity}）${seats.overCapacity?` · 超出 ${seats.overCapacity} 人`:""}</small></div>` : ''}
     </div>
   </article>`
 }
@@ -1906,8 +1907,7 @@ function adminCourseCapacityPanel() {
   const term=S.terms.find(item=>item.status==='active')
   const currentCourses=term ? courses.filter(course=>course.termId===term.id && !courseIsDeleted(course) && !isCamp(course) && course.cat!=='课后班') : []
   const rows=currentCourses.map(course=>{
-    const enrolled=new Set(S.enrollments.filter(item=>item.courseId===course.id && item.status==='active' && (!item.termId || item.termId===term.id)).map(item=>item.studentId || item.id).filter(Boolean)).size
-    const capacity=Math.max(0,Number(course.capacity ?? 12))
+    const {enrolled,capacity}=courseCapacity(course,S.applications,S.enrollments)
     const percent=capacity ? Math.min(100,enrolled/capacity*100) : 0
     return `<div class="capacity-row" data-capacity-course="${escapeHtml(course.id)}"><div><strong>${escapeHtml(courseDisplayTitle(course))}</strong><small>${enrolled} / ${capacity}</small></div><div><span style="width:${percent}%"></span></div></div>`
   }).join('')
@@ -2492,7 +2492,7 @@ function courseModal(course = {}) {
       <div class="form-grid"><label>学期<select class="field-input" id="course-term">${termOptions}</select></label><label>本学期月数<input class="field-input" id="term-billing-months" type="number" min="1" max="12" step="0.5" value="${billingMonths}"></label></div>
       <fieldset class="grade-choices"><legend>星期（可多选，至少选择一天）</legend>${weekdayLabels.map((day) => `<label><input type="checkbox" name="course-weekday" value="${day}" ${parseWeekdays(course.weekday).includes(day) ? 'checked' : ''}> ${day}</label>`).join('')}</fieldset>
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
-      <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>开放报名</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>已关闭</option></select></label></div>
+      <div class="form-grid"><label>课程总名额（必填）<input class="field-input" id="course-capacity" type="number" min="1" max="2147483647" step="1" required value="${course.capacity ?? 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>开放报名</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>已关闭</option></select></label></div>
       <div class="form-grid"><label>学费/每学期（必填）<input class="field-input" id="course-tuition" type="number" min="0" step="0.01" required value="${pricing.semester}"></label><label>学费/每月（选填）<input class="field-input" id="course-monthly-tuition" type="number" min="0" step="0.01" value="${pricing.monthly ?? ''}" placeholder="留空则仅支持整学期付款"></label></div>
       <div class="course-fees-grid">${courseFeeTypes.map(({key,label})=>`<label>${label}<input class="field-input" id="course-${key}-fee" type="number" min="0" step="0.01" value="${course[key+'Fee'] || 0}"><select class="field-input" id="course-${key}-fee-required" aria-label="${label}购买要求"><option value="false" ${!course[key+'FeeRequired']?'selected':''}>可选购买</option><option value="true" ${course[key+'FeeRequired']?'selected':''}>必须购买</option></select></label>`).join('')}</div>
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
@@ -3583,6 +3583,7 @@ async function handleCourseSubmit(event) {
     }
     if (courseIsDeleted(courseById(coursePayload.id))) throw new Error('已删除课程不可修改或恢复')
     if (!coursePayload.weekday) throw new Error('请勾选至少一个上课星期')
+    coursePayload.capacity=parseCourseCapacity(coursePayload.capacity)
     validateCourseFees(coursePayload)
     const pricing = parseTuition(coursePayload.tuition, coursePayload.monthlyTuition)
     coursePayload.tuition = pricing.semester
@@ -3613,7 +3614,6 @@ async function handleCourseSubmit(event) {
         price: Number(coursePayload.tuition || 0),
         semesterTuition: pricing.semester,
         monthlyTuition: pricing.monthly,
-        seats: Number(coursePayload.capacity || 12),
         capacity: Number(coursePayload.capacity || 12),
         status: coursePayload.status,
         color: courseVisual({ cat: coursePayload.category }).color,
