@@ -10,6 +10,8 @@
 
 `20261210010000_email_first_registration.sql` 增加只向当前已登录用户返回布尔值的 `registration_password_required()`，按真实密码是否已设置和邮箱身份判断，不信任可编辑的用户资料标记，也不向客户端暴露密码哈希。邮箱已验证但未设置密码的账号进入首页时会转至设置密码页。
 
+实测发现 Supabase Email OTP 会生成内部随机密码，不能仅凭密码哈希非空判断首次设置已完成。`20261210020000_registration_password_completion.sql` 增加私有的 `registration_password_setup`，新注册带 `registration_flow=email_first_v1` 时由 Auth 数据库触发器建立待完成记录；只有邮箱验证后真正变更密码才清除待完成状态。用户修改资料标记不能跳过步骤，已有账号不会因重新请求邮件被标记为首次注册。该更新也须先应用到目标数据库，再发布新代码。
+
 ## 认证配置是发布的一部分
 
 SQL 更新 `20261209010000_registration_policy.sql` 安装后，必须在目标项目的 Supabase Authentication → Hooks 中启用 Before User Created，选择 `public.hook_registration_policy`，并在 Email provider 中保持 Confirm Email 开启。不能只发布前端或 SQL。

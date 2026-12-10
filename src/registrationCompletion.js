@@ -6,7 +6,7 @@ export async function requestParentRegistration(client,{email,fullName,phone,sit
   if(!['https:','http:'].includes(redirect.protocol))throw new Error('注册页面地址无效')
   const {error}=await client.auth.signInWithOtp({email,options:{
     shouldCreateUser:true,emailRedirectTo:redirect.toString(),
-    data:{full_name:values.fullName,phone:values.phone,role:'parent'}
+    data:{full_name:values.fullName,phone:values.phone,role:'parent',registration_flow:'email_first_v1'}
   }})
   if(error)throw error
   return {user:null,session:null}
