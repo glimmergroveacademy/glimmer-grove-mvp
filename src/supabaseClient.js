@@ -210,7 +210,7 @@ export async function confirmStudentDeletion(studentId,name) {
   return data
 }
 
-export async function saveStudentProfile({ student, sharedEmails = null, profileContacts = [] }) {
+export async function saveStudentProfile({ student, sharedEmails = null, profileContacts = [], requestId = crypto.randomUUID() }) {
   const supabase = await getSupabase()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('请先登录家长账号')
@@ -238,7 +238,7 @@ export async function saveStudentProfile({ student, sharedEmails = null, profile
   }
 
   const additions=validateEmergencyContacts(profileContacts,{allowEmpty:true})
-  const { data, error } = await supabase.rpc(additions.length?'save_my_student_with_profile_contacts':'save_my_student', { p_student: payload, p_shared_emails: sharedEmails,...(additions.length?{p_profile_contacts:additions}:{}) })
+  const { data, error } = await supabase.rpc('save_my_student_request', {p_request_id:requestId,p_student:payload,p_shared_emails:sharedEmails,p_profile_contacts:additions})
   if (error) throw error
   return data
 }

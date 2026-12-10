@@ -1218,6 +1218,7 @@ function emergencyContactRows(editorId, contacts, readonly = false) {
   }).join('')
 }
 const emergencyContactsText = contacts => contacts.map(contact => [contact.name,contact.relationship,contact.phone].filter(Boolean).map(escapeHtml).join(' · ')).join('<br>') || '未填写'
+const emergencyContactSummary = student => emergencyContactsText(studentEmergencyContacts(student))
 
 function emergencyContactEditor(id, values, readonly = false) {
   const optional=id==='parent-emergency'
@@ -2449,7 +2450,7 @@ function studentModal(student = {}) {
     .map(school => `<option value="${escapeHtml(school)}" ${selectedSchool === school ? 'selected' : ''}>${escapeHtml(school)}</option>`)
     .join('')
   return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><span class="eyebrow">${sectionLabel("CHILD PROFILE")}</span><h2>${student.id ? editable ? '编辑孩子档案' : '查看孩子档案' : '添加孩子'}</h2></div><button class="icon-button" data-close>×</button></div>
-    <form class="modal-content auth-form" id="student-form">
+    <form class="modal-content auth-form" id="student-form" data-save-request="${crypto.randomUUID()}">
       <input type="hidden" id="profile-student-id" value="${student.id || ''}">
       ${!editable ? `<p class="muted">当前权限：${parentPermissionLabel(permissionForChild(student.id))}，此档案仅供查看。</p>` : ''}<fieldset class="profile-fields" ${editable ? '' : 'disabled'}>
       <div class="form-grid">
@@ -4484,7 +4485,16 @@ async function openChildDeletion(studentId) {
 
 async function handleStudentSubmit(event) {
   event.preventDefault()
+  const form=event.currentTarget
+  if(S.studentSaving || form.dataset.saving==='true')return
+  if(form.dataset.saved==='true')return toast('孩子档案已保存，请刷新页面查看，请勿重复添加')
   if ($('#profile-student-id')?.value && !canEditChild($('#profile-student-id').value)) return toast('当前权限只能查看孩子资料')
+  const submit=form.querySelector('[type="submit"]')
+  const previousLabel=submit?.textContent
+  S.studentSaving=true;form.dataset.saving='true'
+  if(submit){submit.disabled=true;submit.textContent='正在保存…'}
+  const requestId=form.dataset.saveRequest ||= crypto.randomUUID()
+  let persisted=false
   const modal = $('#modal')
   const firstName = $('#profile-student-first-name')?.value.trim()
   const lastName = $('#profile-student-last-name')?.value.trim()
@@ -4514,7 +4524,8 @@ async function handleStudentSubmit(event) {
     Object.assign(student,{emergencyContacts:contacts,emergencyContact:contacts[0].name,emergencyPhone:contacts[0].phone,emergencyRelationship:contacts[0].relationship})
     const sharedEmails = $('#student-sharing-options') ? $$('[name="student-share-email"]:checked').map(input => input.value) : null
     if (isProductionConnected) {
-      await saveStudentProfile({ student, sharedEmails, profileContacts })
+      await saveStudentProfile({ student, sharedEmails, profileContacts, requestId })
+      persisted=true;form.dataset.saved='true'
       await refreshRemoteData()
     } else {
       if(profileContacts.length)ownParentProfile().emergency_contacts=profileDefaults
@@ -4542,13 +4553,17 @@ async function handleStudentSubmit(event) {
         account.student_ids = (account.student_ids || []).filter(id => id !== payload.id)
         if (sharedEmails.includes(account.email)) account.student_ids.push(payload.id)
       })
+      persisted=true;form.dataset.saved='true'
     }
     modal?.remove()
     S.page = 'children'
     render()
     toast(student.confirmReview ? '孩子资料已保存，本学期资料已确认' : '孩子档案已保存')
   } catch (error) {
-    toast(error.message || '孩子档案保存失败')
+    toast(persisted?'孩子档案已保存，但列表暂未正常显示。请刷新页面查看，请勿重复添加。':error.message || '孩子档案保存失败')
+  } finally {
+    S.studentSaving=false;form.dataset.saving='false'
+    if(submit){submit.disabled=persisted;submit.textContent=persisted?'已保存，请刷新查看':previousLabel}
   }
 }
 
