@@ -1407,7 +1407,7 @@ function parentApplicationsPage() {
       ${stat('$', '需要付款', String(paymentOpen.length), '只在对应申请开放', paymentOpen.length ? 'rust' : 'green')}
     </div>
     <section class="card table-card">
-      <div class="section-title"><div><h2>${campEnabled?'课程与营队申请':'课程申请'}</h2><p>每门课程单独审核、单独撤回，历史操作会保留。</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
+      <div class="section-title"><div><h2>${campEnabled?'课程与营队申请':'课程申请'}</h2><p>按孩子查看，每门课程单独审核、单独撤回；左右滑动查看更多申请。</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
       ${applicationCards(apps)}
     </section>${parentTransportRequestsPanel(transports)}${parentRequestHistoryPanel()}`
 }
@@ -1432,23 +1432,66 @@ function progressTimeline(items) {
 
 function applicationCards(apps) {
   if (!apps.length) return '<p class="muted">暂无申请记录</p>'
-  return `<div class="application-list">${apps.map((app) => {
-    const [label, labelClass] = app.status!=='withdrawn' && invoicePaidForApplication(app) ? ['付款已完成','paid'] : parentAppLabel(app.status,app.droppedAt)
-    const invoice = invoiceForApplication(app)
-    const courseNames = app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、')
-    return `<article class="application-card">
-      <div class="application-card-head"><div><p class="item-title">${app.student}</p><p class="item-meta">${gradeLabel(app.grade)} · ${courseNames || '未选择课程'}</p></div><span class="status ${labelClass}">${label}</span></div>
-      <p class="item-meta">付款偏好：${applicationPaymentPreference(app) || '未选择'}</p>
-      <p class="application-next">${parentNextAction(app)}</p>
-      <p class="item-meta">${parentApplicationNote(app)}</p>
-      ${app.droppedAt ? '' : progressTimeline(parentProgress(app))}
-      <div class="application-card-actions">
-        ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${invoice.id}">查看付款说明</button>` : app.droppedAt ? '<span class="tiny">账单和付款记录可在“账单”中查看，退款请联系学校。</span>' : '<span class="tiny">付款尚未开放。学校确认后会在这张申请卡里显示入口。</span>'}
-        <button class="button secondary" data-parent-withdraw="course:${app.id}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.droppedAt ? '已退课' : app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
-        ${app.status==='withdrawn' && canEditChild(app.studentId) && (parentPageEnabled('camp') || !app.courseIds.some(id=>isCamp(courseById(id)))) ? `<button class="button primary" data-parent-resubmit="course:${app.id}">重新申请</button>` : ''}
-      </div>
-    </article>`
+  const groups=new Map()
+  for(const app of apps) {
+    const key=app.studentId || `name:${app.student || '未命名学生'}`
+    if(!groups.has(key)) groups.set(key,{student:S.students.find(student=>student.id===app.studentId),apps:[]})
+    groups.get(key).apps.push(app)
+  }
+  return `<div class="student-application-rows">${[...groups.values()].map((group,index)=>{
+    const name=group.student?.name || group.apps[0].student || '未命名学生'
+    const grade=group.student?.grade || group.apps[0].grade
+    return `<section class="student-application-row" aria-labelledby="student-applications-${index}">
+      <header class="student-application-heading"><div><h3 id="student-applications-${index}">${escapeHtml(name)}</h3><p>${escapeHtml(gradeLabel(grade))} · ${group.apps.length} 项申请</p></div><div class="application-carousel-controls"><button type="button" class="button secondary" data-application-scroll="-1" aria-label="${escapeHtml(name)}的上一项课程申请">‹</button><button type="button" class="button secondary" data-application-scroll="1" aria-label="${escapeHtml(name)}的下一项课程申请">›</button></div></header>
+      <div class="application-carousel" tabindex="0" role="region" aria-label="${escapeHtml(name)}的课程申请，可左右滑动查看">${group.apps.map(compactApplicationCard).join('')}</div>
+    </section>`
   }).join('')}</div>`
+}
+
+function compactApplicationCard(app) {
+  const [label,labelClass]=app.status!=='withdrawn' && invoicePaidForApplication(app) ? ['付款已完成','paid'] : parentAppLabel(app.status,app.droppedAt)
+  const invoice=invoiceForApplication(app)
+  const courseNames=app.courseIds.map(id=>courseDisplayTitle(courseById(id))).filter(Boolean).join('、')
+  return `<article class="application-card compact-application-card" data-course-application="${escapeHtml(app.id)}">
+    <span class="status ${labelClass}">${label}</span>
+    <h4 class="compact-application-title">${escapeHtml(courseNames || '未选择课程')}</h4>
+    <p class="item-meta">付款偏好：${escapeHtml(applicationPaymentPreference(app) || '未选择')}</p>
+    <p class="application-next">${escapeHtml(parentNextAction(app))}</p>
+    <details class="compact-application-details"><summary>查看详情</summary><p class="item-meta">${escapeHtml(parentApplicationNote(app))}</p>${app.droppedAt ? '<p class="tiny">账单和付款记录可在“账单”中查看，退款请联系学校。</p>' : progressTimeline(parentProgress(app))}</details>
+    <div class="application-card-actions">
+      ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${escapeHtml(invoice.id)}">查看付款说明</button>` : ''}
+      <button class="button secondary" data-parent-withdraw="course:${escapeHtml(app.id)}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.droppedAt ? '已退课' : app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
+      ${app.status==='withdrawn' && canEditChild(app.studentId) && (parentPageEnabled('camp') || !app.courseIds.some(id=>isCamp(courseById(id)))) ? `<button class="button primary" data-parent-resubmit="course:${escapeHtml(app.id)}">重新申请</button>` : ''}
+    </div>
+  </article>`
+}
+
+let applicationCarouselObserver
+function bindApplicationCarousels() {
+  applicationCarouselObserver?.disconnect()
+  const update=rail=>{
+    const row=rail.closest('.student-application-row'),end=Math.max(0,rail.scrollWidth-rail.clientWidth)
+    row.querySelector('[data-application-scroll="-1"]').disabled=rail.scrollLeft<=1
+    row.querySelector('[data-application-scroll="1"]').disabled=rail.scrollLeft>=end-1
+  }
+  const move=(rail,direction)=>{
+    const card=rail.querySelector('.application-card'),distance=(card?.getBoundingClientRect().width || rail.clientWidth)+12
+    rail.scrollBy({left:direction*distance,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
+  }
+  const rails=$$('.application-carousel')
+  if(!rails.length)return
+  applicationCarouselObserver=new ResizeObserver(entries=>entries.forEach(entry=>update(entry.target)))
+  rails.forEach(rail=>{
+    const row=rail.closest('.student-application-row')
+    row.querySelectorAll('[data-application-scroll]').forEach(button=>button.onclick=()=>move(rail,Number(button.dataset.applicationScroll)))
+    rail.onscroll=()=>update(rail)
+    rail.onkeydown=event=>{
+      if(event.target!==rail || !['ArrowLeft','ArrowRight'].includes(event.key))return
+      event.preventDefault();move(rail,event.key==='ArrowLeft'?-1:1)
+    }
+    applicationCarouselObserver.observe(rail)
+    update(rail)
+  })
 }
 
 function childrenPage() {
@@ -2901,6 +2944,7 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  bindApplicationCarousels()
   bindInvoiceVersions()
   bindAdminCourseChanges()
   bindTransportLogoFallback()
