@@ -51,6 +51,7 @@ import {
   signOutParent,
   signUpParent,
   registrationIsOpen,
+  registrationEmailReady,
   setRegistrationOpen,
   confirmManualPaymentForApplication,
   finalizeEnrollmentForApplication,
@@ -94,6 +95,7 @@ const initialPage = urlPage || config.defaultPage || (initialRole === 'admin' ? 
 
 const S = {
   registrationSettings: {open:isProductionConnected ? null : true},
+  qaRegistrationReady: false,
   registrationError: '',
   registrationSaving: false,
   role: initialRole,
@@ -183,6 +185,7 @@ const nav = {
 }
 const featureContext=()=>({environment:config.environment,role:S.role})
 const parentPageEnabled=page=>portalPageAvailable(page,featureContext())
+const isSignupPreviewEnvironment=()=>config.environment==='qa'&&!S.qaRegistrationReady
 const messageBadgeCount = () => {
   // Read receipts are not tracked; message totals must not look like unread counts.
   if (S.role === 'parent') return 0
@@ -842,7 +845,8 @@ function loadingScreen() {
 }
 
 function authScreen() {
-  const registrationOpen=S.registrationSettings.open===true && config.environment!=='qa'
+  const registrationOpen=S.registrationSettings.open===true
+  const qaSignupPreview=isSignupPreviewEnvironment()
   if(!registrationOpen)S.authMode='login'
   const isSignup = S.authMode === 'signup' && registrationOpen
   const emailConfirmNotice = isSignup
@@ -854,17 +858,18 @@ function authScreen() {
       <span class="eyebrow">${sectionLabel("PARENT PORTAL")}</span>
       <h1>${isSignup ? '账号注册' : '账号登录'}</h1>
       <p>${isSignup ? '先验证邮箱，再设置登录密码。' : '登录后可以查看申请和付款状态。'}</p>
-      ${!registrationOpen ? `<div class="auth-notice" role="status"><strong>${config.environment==='qa'?'QA 仅供指定测试人员使用':S.registrationError || (S.registrationSettings.open===null?'正在读取注册状态…':registrationClosedMessage)}</strong><span>已有账号可继续登录；有效的教师和共享家长邀请仍可使用。</span></div>` : ''}
+      ${!registrationOpen ? `<div class="auth-notice" role="status"><strong>${S.registrationError || (S.registrationSettings.open===null?'正在读取注册状态…':registrationClosedMessage)}</strong><span>已有账号可继续登录；有效的教师和共享家长邀请仍可使用。</span></div>` : ''}
       ${emailConfirmNotice}
+      ${isSignup && qaSignupPreview ? '<div class="auth-notice" role="status"><strong>QA 注册表单预览</strong><span>测试环境尚未配置注册验证邮件，目前可以查看表单，暂不能发送邮件或完成新账号注册。管理员开关控制注册入口是否显示。</span></div>' : ''}
       ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱</strong><span>验证邮件已发送至 ${escapeHtml(S.confirmationEmail)}。请点击邮件中的链接设置密码，两次密码一致后完成注册；也请检查垃圾邮件文件夹。</span></div>` : ''}
       <form id="auth-form" class="auth-form">
         ${isSignup ? '<div class="form-grid"><label>家长的名<input id="auth-first-name" required autocomplete="given-name" placeholder="名字"></label><label>家长的姓<input id="auth-last-name" required autocomplete="family-name" placeholder="姓氏"></label></div><label>电话（必填）<input id="auth-phone" type="tel" required autocomplete="tel" maxlength="60" placeholder="联系电话"></label>' : ''}
         <label>邮箱<input id="auth-email" required type="email" autocomplete="email" placeholder="you@example.com"></label>
         ${!isSignup ? '<label>密码<input id="auth-password" required type="password" autocomplete="current-password" minlength="6" placeholder="登录密码"></label>' : ''}
-        <button class="button primary wide" type="submit">${isSignup ? '发送邮箱验证链接' : '登录'}</button>
+        <button class="button primary wide" type="submit" ${isSignup && qaSignupPreview?'disabled':''}>${isSignup ? qaSignupPreview?'验证邮件待配置':'发送邮箱验证链接' : '登录'}</button>
       </form>
       <div class="auth-divider"><span>或</span></div>
-      <button class="button secondary wide google-auth" data-google-auth type="button"><b>G</b>${isSignup ? '用 Google 注册' : '用 Google 登录'}</button>
+      <button class="button secondary wide google-auth" data-google-auth type="button" ${config.environment==='qa'?'disabled':''}><b>G</b>${config.environment==='qa'?'QA 暂未开放 Google 登录':isSignup ? '用 Google 注册' : '用 Google 登录'}</button>
       ${registrationOpen ? `<button class="text-button auth-toggle" data-auth-mode="${isSignup ? 'login' : 'signup'}">${isSignup ? '已有账号？去登录' : '还没有账号？创建家长账号'}</button>` : ''}
       ${!isSignup ? '<a class="text-button auth-toggle" href="/forgot-password">忘记密码？</a>' : ''}
       <p class="tiny">${isProductionConnected ? '如果没有收到确认邮件，请检查垃圾邮件文件夹，或稍后重新注册/联系学校。' : '本地演示 会创建临时家长账号，方便你完整测试注册到申请流程。'}</p>
@@ -1127,6 +1132,7 @@ function mapRemoteCourseMessage(message) {
 
 async function refreshRemoteData() {
   if (!isProductionConnected || !S.user) return
+  S.qaRegistrationReady=await registrationEmailReady()
   try {S.registrationSettings.open=await registrationIsOpen();S.registrationError=''}
   catch(error){S.registrationSettings.open=null;S.registrationError=error.message}
   applyPortalIdentity(await getPortalAccess(), true)
@@ -1903,7 +1909,7 @@ function adminPage() {
 }
 
 function registrationSettingsPanel() {
-  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?'<p class="tiny">QA 的公开注册和 Google 登录另有环境限制，始终仅供指定测试人员使用。</p>':''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
+  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?`<p class="tiny">${S.qaRegistrationReady?'QA 验证邮件已就绪；仅测试名单内的邮箱可以注册。':'QA 验证邮件尚未就绪，注册页可预览，暂不能发送验证邮件。'}Google 登录仍未在 QA 开放。</p>`:''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
 }
 
 function applicationsPage() {
@@ -5321,6 +5327,7 @@ async function init() {
   }
 
   try {
+    S.qaRegistrationReady=await registrationEmailReady()
     try {S.registrationSettings.open=await registrationIsOpen();S.registrationError=''}
     catch(error){S.registrationSettings.open=null;S.registrationError=error.message}
     const { user } = await getAuthState()

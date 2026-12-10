@@ -596,7 +596,7 @@ export async function signInParent(email, password) {
 }
 
 export async function signUpParent({ email, fullName, phone }) {
-  if(config.environment==='qa')throw new Error('QA 仅开放给指定测试账号，请联系管理员添加测试人员')
+  if(!await registrationEmailReady())throw new Error('QA 注册验证邮件尚未配置，请联系管理员完成测试发信设置。')
   const supabase = await getSupabase()
   if(!await registrationIsOpen())throw new Error(registrationClosedMessage)
   return requestParentRegistration(supabase,{email,fullName,phone,siteUrl:window.location.origin})
@@ -606,6 +606,12 @@ export async function registrationIsOpen() {
   const {data,error}=await (await getSupabase()).rpc('registration_is_open')
   if(error)throw new Error('暂时无法读取注册状态，请刷新重试。')
   return data===true
+}
+
+export async function registrationEmailReady() {
+  if(config.environment!=='qa')return true
+  const {data,error}=await (await getSupabase()).rpc('qa_registration_email_ready')
+  return !error && data===true
 }
 
 export async function setRegistrationOpen(open) {

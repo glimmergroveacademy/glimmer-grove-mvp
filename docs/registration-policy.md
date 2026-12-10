@@ -28,6 +28,8 @@ uri = "pg-functions://postgres/public/hook_registration_policy"
 
 邮件验证使用 Supabase Email OTP 的链接流程（`signInWithOtp`，`shouldCreateUser:true`），链接由 Supabase 验证后才建立会话；不是在浏览器中伪造“已验证”。目标项目的 Redirect URLs 必须允许本环境的 `/complete-registration`。邮件模板应保留有效的 ConfirmationURL，不能只链接首页。注册关闭仍由相同的 Before User Created Hook 执行；新页面不自动开启注册。
 
-QA 维持原有全局禁注册、禁 Google 登录和禁发信的保护；网站开关可用于测试保存及后台策略，但不会解除这些独立环境限制。QA 的开关与正式库完全独立，发布时不复制开关值。
+QA 注册入口同样跟随管理员开关。只有发信服务配置好、`qa_environment.registration_control.email_ready=true` 时才启用验证邮件按钮，否则明确显示表单预览和未配置提示。Google 登录、教师及家长邀请、账单邮件和支付在 QA 仍保留原有环境限制。QA 的开关与正式库完全独立，发布时不复制开关值。
+
+完整邮件测试的 QA 专用步骤见 [QA 注册发信设置](qa-registration-email.md)。只在 QA 安装 `supabase/qa/registration-testing.sql` 并把 Before User Created 指向 `public.hook_qa_registration_policy`，该 Hook 先检查发信就绪及测试邮箱名单，再调用原来的学校注册开关校验。不能把 QA 专用 SQL 或 Hook 配置用于正式环境。
 
 邮箱确认由 Supabase Auth 服务强制执行；前端同时拒绝意外的未确认邮箱会话。修改开关不会更改已有密码、邮箱、课程、单价或报名数据。正式发布仍需先获得当前 QA 版本的确认。

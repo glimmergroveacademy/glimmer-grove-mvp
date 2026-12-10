@@ -3,7 +3,7 @@
 | 环境 | 网站 / 数据库 | 用途 |
 |---|---|---|
 | 本地 | `localhost:4173`，模拟数据 | `npm run dev`；即使电脑里有云端环境变量，也会清空数据库、邮件和支付配置 |
-| QA | `https://glimmer-grove-qa.vercel.app` / `jkboexrgrmdrejabbood` | Vercel 所有部署均需登录授权；仅测试账号，公开注册关闭 |
+| QA | `https://glimmer-grove-qa.vercel.app` / `jkboexrgrmdrejabbood` | Vercel 所有部署均需登录授权；注册入口跟随管理员开关，只有配置发信且在测试名单内的邮箱可以新注册 |
 | 正式 | `https://glimmer-grove-mvp.vercel.app` / `vsohkelhkuevrfvfwsfq` | 家长、老师实际使用；Git 自动部署关闭，须用户确认后单独发布 |
 
 QA 和正式项目属于不同的 Supabase 组织，数据库、登录会话、密钥分别独立。QA 已迁入原测试账号和业务资料；密码登录资料保留，但需要重新登录。QA 没有学校 Gmail 授权或支付密钥，邀请、正式邮件和支付接口被明确禁用，PDF 下载和测试账单操作仍可使用。
@@ -12,7 +12,7 @@ QA 和正式项目属于不同的 Supabase 组织，数据库、登录会话、�
 
 先通过 Vercel 登录访问保护，再用已有测试账号的邮箱和密码登录网站。学校 Vercel 账号已有访问权限。其他测试人员需先向学校申请访问权限；不要关闭访问保护或创建公开绕过链接。
 
-QA 不开放 Google 快捷登录或自助注册。新增测试账号时，在独立 QA 项目中创建，禁止把正式用户同步进 QA。页面顶部始终显示 QA 标识。
+QA 不开放 Google 快捷登录。邮箱注册测试需要单独配置 SMTP 和允许名单，详见 [QA 注册发信设置](qa-registration-email.md)；没有配好之前，仅可预览注册表单。禁止把正式用户同步进 QA。页面顶部始终显示 QA 标识。
 
 迁移账号时，不复制正式确认、恢复或登录令牌；相关辅助字段必须写为空字符串，不能留为 `NULL`，否则 Supabase Auth 会在验证密码前返回服务器错误。`supabase/qa/normalize-auth-users.sql` 仅可用于 QA 的空值修复，不更改密码、身份或权限。回归检查必须覆盖迁移账号登录，不能只测试通过 Auth API 新建的账号。
 
