@@ -1,3 +1,4 @@
+import {courseFees} from './courseFees.js'
 import { coursePricing } from './coursePricing.js'
 import { transportPricing } from './transportPricing.js'
 import { invoiceEnglishText,validateInvoiceEnglish } from './invoiceLanguage.js'
@@ -58,7 +59,7 @@ export function demoCombinedInvoiceDraft(group,{student,parent,term,courses,invo
       const monthly=price.monthly!=null && (plan==='monthly' || plan==='preferred' && /按月支付/.test(app.paymentPreference || app.notes || ''))
       add('application',app.id,'tuition',monthly ? period : 'full-semester',`${course.title} ${monthly ? '首期月费' : '学期学费'}`,
         monthly && course.firstMonthTuition!=null ? Math.round(course.firstMonthTuition*100) : Math.round((monthly ? price.monthly : price.semester)*100),monthly)
-      if(app.includeBookFee!==false && course.bookFee) add('application',app.id,'book','full-semester',`${course.title} 书本/材料费`,Math.round(course.bookFee*100),false)
+      for(const fee of courseFees(course)) if(app['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']===true || fee.key==='book' && app.includeBookFee!==false) add('application',app.id,fee.key,'full-semester',`${course.title} ${fee.english}`,Math.round(fee.amount*100),false)
     }
   }
   for(const request of group.transports) {

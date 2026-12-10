@@ -2,6 +2,7 @@ import { config, isProductionConnected } from './src/config.js'
 import { registrationClosedMessage } from './src/registrationPolicy.js'
 import {portalPageAvailable,visiblePortalNavigation,availablePortalPage} from './src/portalFeatures.js'
 import { weekdayLabels, parseWeekdays, formatCourseSchedule } from './src/courseSchedule.js'
+import {courseFeeTypes,courseFees,selectedCourseFees,validateCourseFees} from './src/courseFees.js'
 import { coursePricing, parseTuition } from './src/coursePricing.js'
 import { copyableTermIds } from './src/courseCopy.js'
 import { createCourseComparator, compareCourseGrades } from './src/courseSorting.js'
@@ -538,7 +539,7 @@ const appInvoiceItems = (app, plan = preferredBillingPlan(app)) => {
   if (plan === 'semester') {
     app.courseIds.forEach((courseId) => {
       const course = courseById(courseId)
-      if (course?.bookFee) items.push({ description: `${courseDisplayTitle(course)} 书本/材料费`, amount: course.bookFee })
+      for(const fee of courseFees(course)) if(app['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']===true || fee.key==='book' && app.includeBookFee!==false) items.push({description:courseDisplayTitle(course)+' '+fee.label,amount:fee.amount})
     })
   }
   return items
@@ -943,7 +944,7 @@ function mapRemoteCourse(course) {
     color: courseVisual({ cat: course.category }).color,
     icon: courseVisual({ cat: course.category }).icon,
     desc: course.description || '课程介绍即将更新。',
-    bookFee: (course.book_fee_cents || 0) / 100
+    ...Object.fromEntries(courseFeeTypes.flatMap(({key})=>[[key+'Fee',(course[key+'_fee_cents'] || 0)/100],[key+'FeeRequired',course[key+'_fee_required']===true]]))
   }
 }
 
@@ -966,6 +967,7 @@ function mapRemoteApplication(app) {
     decidedAt: app.decided_at || null,
     droppedAt: app.dropped_at || null,
     includeBookFee: choices[0]?.include_book_fee !== false,
+    includeMaterialFee: choices[0]?.include_material_fee===true,includeClothingFee: choices[0]?.include_clothing_fee===true,
     supersededAt: app.superseded_at || null,
     replacesApplicationId: app.replaces_application_id || null,
     notes: app.parent_notes || app.admin_notes || '申请已提交，等待学校审核。',
@@ -1556,8 +1558,8 @@ function courseCard(course) {
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
   const billingNote = courseAllowsMonthly(course)
-    ? `${course.term} · 可按月或整学期付款${course.bookFee ? ` · 书本/材料费 ${usd(course.bookFee)}` : ''}`
-    : `${course.term} · 整学期价格${course.bookFee ? ` · 书本/材料费 ${usd(course.bookFee)}` : ''}`
+    ? `${course.term} · 可按月或整学期付款${courseFees(course).map(fee=>` · ${fee.label} ${usd(fee.amount)}（${fee.required?'必购':'可选'}）`).join('')}`
+    : `${course.term} · 整学期价格${courseFees(course).map(fee=>` · ${fee.label} ${usd(fee.amount)}（${fee.required?'必购':'可选'}）`).join('')}`
   return `<article class="course-card" data-course-id="${course.id}" data-cat="${course.cat}" data-key="${escapeHtml(`${course.title} ${course.en}`)}">
     <div class="course-cover ${visual.color}"><span>${visual.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${escapeHtml(course.desc || '')}</p>
@@ -2492,7 +2494,7 @@ function courseModal(course = {}) {
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
       <div class="form-grid"><label>容量<input class="field-input" id="course-capacity" type="number" min="1" value="${course.capacity || 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>开放报名</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>已关闭</option></select></label></div>
       <div class="form-grid"><label>学费/每学期（必填）<input class="field-input" id="course-tuition" type="number" min="0" step="0.01" required value="${pricing.semester}"></label><label>学费/每月（选填）<input class="field-input" id="course-monthly-tuition" type="number" min="0" step="0.01" value="${pricing.monthly ?? ''}" placeholder="留空则仅支持整学期付款"></label></div>
-      <label>书本/材料费<input class="field-input" id="course-book-fee" type="number" min="0" step="0.01" value="${course.bookFee || 0}"></label>
+      ${courseFeeTypes.map(({key,label})=>`<label>${label}<input class="field-input" id="course-${key}-fee" type="number" min="0" step="0.01" value="${course[key+'Fee'] || 0}"><select class="field-input" id="course-${key}-fee-required" aria-label="${label}购买要求"><option value="false" ${!course[key+'FeeRequired']?'selected':''}>可选购买</option><option value="true" ${course[key+'FeeRequired']?'selected':''}>必须购买</option></select></label>`).join('')}
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
       <label>课程介绍<textarea id="course-description" class="demo-textarea" placeholder="课程简介...">${course.desc || ''}</textarea></label>
       <div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存课程</button></div>
@@ -2529,7 +2531,7 @@ function copyCourseToForm(courseId) {
     'course-status': courseStatus(course),
     'course-tuition': pricing.semester,
     'course-monthly-tuition': pricing.monthly ?? '',
-    'course-book-fee': course.bookFee || 0,
+    ...Object.fromEntries(courseFeeTypes.flatMap(({key})=>[['course-'+key+'-fee',course[key+'Fee'] || 0],['course-'+key+'-fee-required',String(course[key+'FeeRequired']===true)]])),
     'course-location': course.location || '',
     'course-description': course.desc || ''
   }
@@ -3275,7 +3277,7 @@ function backupDatasets() {
       tuition: courseSemesterTuition(course),
       monthly_tuition: coursePricing(course).monthly,
       billing_months: course.billingMonths || 4.5,
-      book_fee: course.bookFee,
+      ...Object.fromEntries(courseFeeTypes.flatMap(({key})=>[[key+'_fee',course[key+'Fee'] || 0],[key+'_fee_required',course[key+'FeeRequired']===true]])),
       status: course.status || 'open'
     })),
     teachers: S.teachers.map((teacher) => ({
@@ -3575,12 +3577,13 @@ async function handleCourseSubmit(event) {
       status: $('#course-status')?.value,
       tuition: $('#course-tuition')?.value,
       monthlyTuition: $('#course-monthly-tuition')?.value,
-      bookFee: $('#course-book-fee')?.value,
+      ...Object.fromEntries(courseFeeTypes.flatMap(({key})=>[[key+'Fee',$('#course-'+key+'-fee')?.value],[key+'FeeRequired',$('#course-'+key+'-fee-required')?.value==='true']])),
       location: $('#course-location')?.value.trim(),
       description: $('#course-description')?.value.trim()
     }
     if (courseIsDeleted(courseById(coursePayload.id))) throw new Error('已删除课程不可修改或恢复')
     if (!coursePayload.weekday) throw new Error('请勾选至少一个上课星期')
+    validateCourseFees(coursePayload)
     const pricing = parseTuition(coursePayload.tuition, coursePayload.monthlyTuition)
     coursePayload.tuition = pricing.semester
     coursePayload.monthlyTuition = pricing.monthly
@@ -3616,7 +3619,7 @@ async function handleCourseSubmit(event) {
         color: courseVisual({ cat: coursePayload.category }).color,
         icon: courseVisual({ cat: coursePayload.category }).icon,
         desc: coursePayload.description,
-        bookFee: Number(coursePayload.bookFee || 0),
+        ...Object.fromEntries(courseFeeTypes.flatMap(({key})=>[[key+'Fee',coursePayload[key+'Fee']],[key+'FeeRequired',coursePayload[key+'FeeRequired']]])),
         billingMonths: Number(coursePayload.termBillingMonths || 4.5)
       }
       if (existing) Object.assign(existing, localCourse)
@@ -4895,7 +4898,7 @@ function modalBind(course) {
 
   let step = 1
   const initialStudent = activeChildren().find((student) => canEditChild(student.id) && student.id === S.applicationStudentId && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id)) || activeChildren().find((student) => canEditChild(student.id) && courseFitsStudent(course, student) && !hasActiveCourseApplication(student.id, course.id))
-  const draft = { student: {}, selectedStudentId: initialStudent?.id || '', paymentPreference: '一次性付清', note: '', busService: false, includeBookFee: Boolean(course.bookFee) }
+  const draft = { student: {}, selectedStudentId: initialStudent?.id || '', paymentPreference: '一次性付清', note: '', busService: false, ...readFeeSelection({}) }
   $$('[data-student-pick]').forEach((button) => {
     button.onclick = () => {
       const student = S.students.find((item) => item.id === button.dataset.studentPick)
@@ -4939,9 +4942,7 @@ function modalBind(course) {
         toast('这个孩子已经申请过这门课，请选择另一个孩子或添加新孩子')
         return
       }
-      const bookChoice = course.bookFee
-        ? `<label class="check-row"><input id="book" type="checkbox" checked><div><strong>书本/材料费</strong><span>${usd(course.bookFee)} · 确认后计入账单</span></div></label>`
-        : ''
+      const bookChoice = courseFeeCheckboxes(course,'parent-fee')
       const months = course.billingMonths || applicationBillingMonths({ termId: course.termId }) || 4.5
       const priceInfo = courseAllowsMonthly(course)
         ? `<div><span>学费/每学期</span><b>${usd(courseSemesterTuition(course, months))}</b></div><div><span>学费/每月</span><b>${usd(courseMonthlyTuition(course))}</b></div>`
@@ -4952,14 +4953,14 @@ function modalBind(course) {
       $('#flow').innerHTML = `<h3>申请信息</h3><div class="order-box">${priceInfo}</div>${bookChoice}<label class="field-label">付款偏好</label><select class="field-input" id="payment-preference" required>${preferenceOptions}</select><label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="可填写学习背景或其他需要学校了解的信息（选填）"></textarea>`
     } else if (step === 3) {
       draft.busService = false
-      draft.includeBookFee = $('#book')?.checked || false
+      Object.assign(draft,readCourseFeeCheckboxes(course,'parent-fee'))
       draft.paymentPreference = $('#payment-preference')?.value || '一次性付清'
       draft.note = [`付款偏好：${draft.paymentPreference}`, $('#parent-note')?.value.trim() || '家长已提交申请，等待学校确认。'].filter(Boolean).join('\n')
       const months = course.billingMonths || applicationBillingMonths({ termId: course.termId }) || 4.5
       const confirmPrice = courseAllowsMonthly(course)
         ? `${usd(courseSemesterTuition(course, months))} / 学期；${usd(courseMonthlyTuition(course))} / 月`
         : `${usd(courseSemesterTuition(course, months))} / 学期`
-      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div><div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div><div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
+      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div><div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div>${courseFees(course).filter(fee=>draft['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']).map(fee=>`<div><span>${fee.label}</span><b>${usd(fee.amount)}</b></div>`).join('')}<div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
       $('#next').textContent = '提交申请'
     } else {
       try {
@@ -4975,7 +4976,7 @@ function modalBind(course) {
             course,
             note: draft.note,
             busService: draft.busService,
-            includeBookFee: draft.includeBookFee
+            ...Object.fromEntries(courseFeeTypes.map(({key})=>['include'+key[0].toUpperCase()+key.slice(1)+'Fee',draft['include'+key[0].toUpperCase()+key.slice(1)+'Fee']]))
           })
           await refreshRemoteData()
         } else {
@@ -4984,6 +4985,7 @@ function modalBind(course) {
           if (existingApp) {
             if (!existingApp.courseIds.includes(course.id)) existingApp.courseIds.push(course.id)
             existingApp.status = ['payment_open', 'invoiced'].includes(existingApp.status) ? 'submitted' : existingApp.status
+            Object.assign(existingApp,readFeeSelection(draft))
             existingApp.paymentOpen = false
             existingApp.paymentPreference = draft.paymentPreference || existingApp.paymentPreference
             existingApp.notes = [existingApp.notes, draft.note].filter(Boolean).join('\n\n')
@@ -5005,6 +5007,7 @@ function modalBind(course) {
               status: 'submitted',
               notes: draft.note,
               paymentPreference: draft.paymentPreference,
+              ...readFeeSelection(draft),
               paymentOpen: false,
               createdAt: '刚刚'
             })
@@ -5073,7 +5076,7 @@ function openParentWithdrawal(payload) {
 function adminCourseChangeModal(studentId,applicationId='') {
   const student=S.students.find(item=>item.id===studentId),app=S.applications.find(item=>item.id===applicationId)
   const termId=app?.termId || (S.termFilter!=='all' ? S.termFilter : activeTerm()?.id)
-  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>${app?'更换课程':'添加课程'} · ${escapeHtml(student?.name)}</h2><button class="icon-button" data-close>×</button></div><form class="modal-content auth-form" id="admin-course-change-form" data-student="${studentId}" data-application="${applicationId}" data-request="${crypto.randomUUID()}"><p>学生年级：${escapeHtml(gradeLabel(student?.grade))}${app?`<br>原课程：${escapeHtml(app.courseIds.map(id=>courseDisplayTitle(courseById(id))).join('、'))}`:''}</p><label>学期<select id="admin-course-change-term" ${app?'disabled':''}>${S.terms.filter(term=>['active','draft'].includes(term.status) || term.id===termId).map(term=>`<option value="${term.id}" ${term.id===termId?'selected':''}>${escapeHtml(term.name)}</option>`).join('')}</select></label><label>新课程<select id="admin-course-change-course" required></select></label><p id="admin-course-change-grade" class="course-readonly-notice" hidden></p><label id="admin-course-change-override-row" class="check-row" hidden><input id="admin-course-change-override" type="checkbox"><span>确认跨年级安排此课程</span></label><label class="check-row"><input id="admin-course-change-books" type="checkbox" ${app?.includeBookFee===false?'':'checked'}><span>包含书本 / 材料费</span></label><label>调整原因<textarea id="admin-course-change-reason" required maxlength="1000" placeholder="填写特殊安排或换课原因"></textarea></label><p class="tiny">新课程将标记为已通过，缴费后再确认入班。${app?'原课程会退课或撤回，其历史保留。':''}课程公开内容、单价及已有账单不会自动修改；如需调费，请另外编辑账单。学生仍需完成本学期资料确认。</p><p id="admin-course-change-error" role="alert"></p><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">确认${app?'换课':'添加'}</button></div></form></div></div>`
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>${app?'更换课程':'添加课程'} · ${escapeHtml(student?.name)}</h2><button class="icon-button" data-close>×</button></div><form class="modal-content auth-form" id="admin-course-change-form" data-student="${studentId}" data-application="${applicationId}" data-request="${crypto.randomUUID()}"><p>学生年级：${escapeHtml(gradeLabel(student?.grade))}${app?`<br>原课程：${escapeHtml(app.courseIds.map(id=>courseDisplayTitle(courseById(id))).join('、'))}`:''}</p><label>学期<select id="admin-course-change-term" ${app?'disabled':''}>${S.terms.filter(term=>['active','draft'].includes(term.status) || term.id===termId).map(term=>`<option value="${term.id}" ${term.id===termId?'selected':''}>${escapeHtml(term.name)}</option>`).join('')}</select></label><label>新课程<select id="admin-course-change-course" required></select></label><p id="admin-course-change-grade" class="course-readonly-notice" hidden></p><label id="admin-course-change-override-row" class="check-row" hidden><input id="admin-course-change-override" type="checkbox"><span>确认跨年级安排此课程</span></label><div id="admin-course-change-fees"></div><label>调整原因<textarea id="admin-course-change-reason" required maxlength="1000" placeholder="填写特殊安排或换课原因"></textarea></label><p class="tiny">新课程将标记为已通过，缴费后再确认入班。${app?'原课程会退课或撤回，其历史保留。':''}课程公开内容、单价及已有账单不会自动修改；如需调费，请另外编辑账单。学生仍需完成本学期资料确认。</p><p id="admin-course-change-error" role="alert"></p><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">确认${app?'换课':'添加'}</button></div></form></div></div>`
 }
 
 function updateAdminCourseChangeOptions() {
@@ -5087,6 +5090,7 @@ function updateAdminCourseChangeOptions() {
 
 function updateAdminCourseChangeGrade() {
   const student=S.students.find(item=>item.id===$('#admin-course-change-form')?.dataset.student),course=courseById($('#admin-course-change-course')?.value)
+  $('#admin-course-change-fees').innerHTML=courseFeeCheckboxes(course,'admin-fee')
   const mismatch=Boolean(course?.eligibleGrades?.length && !course.eligibleGrades.includes(student?.grade))
   const notice=$('#admin-course-change-grade'),row=$('#admin-course-change-override-row'),check=$('#admin-course-change-override')
   notice.hidden=!mismatch;row.hidden=!mismatch;check.checked=false;check.required=mismatch
@@ -5111,14 +5115,14 @@ async function handleAdminCourseChange(event) {
   const form=event.currentTarget,submit=form.querySelector('[type=submit]')
   if(submit.disabled)return
   const student=S.students.find(item=>item.id===form.dataset.student),course=courseById($('#admin-course-change-course').value),app=S.applications.find(item=>item.id===form.dataset.application)
-  const reason=$('#admin-course-change-reason').value.trim(),override=$('#admin-course-change-override').checked,includeBookFee=$('#admin-course-change-books').checked
+  const reason=$('#admin-course-change-reason').value.trim(),override=$('#admin-course-change-override').checked,feeSelection=readCourseFeeCheckboxes(course,'admin-fee')
   submit.disabled=true
   try {
     if(!student || !course || !reason)throw new Error('请选择课程并填写调整原因')
     const mismatch=Boolean(course.eligibleGrades?.length && !course.eligibleGrades.includes(student.grade))
     if(mismatch && !override)throw new Error('请确认跨年级安排')
     if(isProductionConnected) {
-      await changeStudentCourseAsAdmin({studentId:student.id,courseId:course.id,requestId:form.dataset.request,reason,replaceApplicationId:app?.id,expectedUpdatedAt:app?.updatedAt,allowGradeOverride:override,includeBookFee})
+      await changeStudentCourseAsAdmin({studentId:student.id,courseId:course.id,requestId:form.dataset.request,reason,replaceApplicationId:app?.id,expectedUpdatedAt:app?.updatedAt,allowGradeOverride:override,...feeSelection})
       await refreshRemoteData()
     } else {
       if(courseIsDeleted(course)||courseStatus(course)!=='open'||student.deletedAt)throw new Error('学生或课程状态已变更，请重新打开')
@@ -5135,7 +5139,7 @@ async function handleAdminCourseChange(event) {
         S.enrolled=S.enrolled.filter(id=>!app.courseIds.includes(id) || S.enrollments.some(item=>item.courseId===id && item.status==='active'))
         recordDemoRequestEvent('course',app,dropped?'course_dropped':'withdrawn')
       }
-      const fresh={id:crypto.randomUUID(),parentId:student.parentId,studentId:student.id,student:student.name,grade:student.grade,termId:course.termId,courseIds:[course.id],status:'accepted',includeBookFee,adminNotes:'管理员手动安排：'+reason,notes:'',decidedAt:now,updatedAt:now,createdAt:now,paymentOpen:false}
+      const fresh={id:crypto.randomUUID(),parentId:student.parentId,studentId:student.id,student:student.name,grade:student.grade,termId:course.termId,courseIds:[course.id],status:'accepted',...feeSelection,adminNotes:'管理员手动安排：'+reason,notes:'',decidedAt:now,updatedAt:now,createdAt:now,paymentOpen:false}
       S.applications.unshift(fresh);recordDemoRequestEvent('course',fresh,'submitted')
     }
     $('#modal')?.remove();render();toast('课程已安排并通过，后续按缴费流程确认入班；已有账单未修改')
@@ -5395,3 +5399,14 @@ async function init() {
 }
 
 init()
+
+function courseFeeCheckboxes(course,prefix) {
+  return courseFees(course).map(fee=>`<label class="check-row"><input id="${prefix}-${fee.key}" type="checkbox" ${fee.required?'checked disabled':''}><div><strong>${fee.label} · ${usd(fee.amount)}</strong><span>${fee.required?'必须购买，报名时一并计费':'可选购买，勾选后计入账单'}</span></div></label>`).join('')
+}
+function readFeeSelection(record) {
+  return Object.fromEntries(courseFeeTypes.map(({key})=>{const field='include'+key[0].toUpperCase()+key.slice(1)+'Fee';return [field,record[field]===true]}))
+}
+function readCourseFeeCheckboxes(course,prefix) {
+  const selected=selectedCourseFees(course,Object.fromEntries(courseFeeTypes.map(({key})=>[key,$('#'+prefix+'-'+key)?.checked===true])))
+  return Object.fromEntries(courseFeeTypes.map(({key})=>['include'+key[0].toUpperCase()+key.slice(1)+'Fee',selected[key]]))
+}

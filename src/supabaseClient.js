@@ -31,7 +31,7 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('students').select('*').order('created_at'),
     supabase
       .from('applications')
-    .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, email, phone), students(*), application_course_choices(course_id, include_book_fee, courses(*))')
+    .select('*, parent:profiles!applications_parent_id_fkey(id, full_name, email, phone), students(*), application_course_choices(course_id, include_book_fee, include_material_fee, include_clothing_fee, courses(*))')
       .order('created_at', { ascending: false }),
     supabase.from('invoices').select('*, invoice_items(*), parent:profiles!invoices_parent_id_fkey(full_name,email,phone), students(full_name,grade), applications(status)').order('created_at', { ascending: false }),
     supabase.from('payments').select('*, invoices(id, application_id, parent_id, students(full_name))').order('received_at', { ascending: false }),
@@ -366,7 +366,7 @@ export async function saveCourse(course) {
     tuition_cents: Math.round((course.category === '中文' && pricing.monthly != null ? pricing.monthly : pricing.semester) * 100),
     semester_tuition_cents: Math.round(pricing.semester * 100),
     monthly_tuition_cents: pricing.monthly == null ? null : Math.round(pricing.monthly * 100),
-    book_fee_cents: Math.round(Number(course.bookFee || 0) * 100),
+    ...Object.fromEntries(['book','material','clothing'].flatMap(key=>[[key+'_fee_cents',Math.round(Number(course[key+'Fee'] || 0)*100)],[key+'_fee_required',Number(course[key+'Fee'] || 0)>0 && course[key+'FeeRequired']===true]])),
     capacity: Number(course.capacity || 12),
     status: course.status || 'open',
     updated_at: new Date().toISOString()
@@ -727,22 +727,22 @@ export async function loadParentRequestHistory(studentIds,beforeId=null) {
   return {records:(data || []).slice(0,50),hasMore:(data || []).length>50}
 }
 
-export async function submitParentApplication({ user, student, course, note, includeBookFee }) {
+export async function submitParentApplication({ user, student, course, note, includeBookFee, includeMaterialFee, includeClothingFee }) {
   if (course.deletedAt || course.deleted_at || course.status === 'deleted') throw new Error('课程已删除，无法申请')
   const supabase = await getSupabase()
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
   const {data,error}=await supabase.rpc('submit_parent_course_application',{
-    p_student_id:student.id,p_course_id:course.id,p_parent_note:note || '',p_include_book_fee:Boolean(includeBookFee)
+    p_student_id:student.id,p_course_id:course.id,p_parent_note:note || '',p_include_book_fee:Boolean(includeBookFee),p_include_material_fee:Boolean(includeMaterialFee),p_include_clothing_fee:Boolean(includeClothingFee)
   })
   if(error) throw error
   return data
 }
 
-export async function changeStudentCourseAsAdmin({studentId,courseId,requestId,reason,replaceApplicationId,expectedUpdatedAt,allowGradeOverride,includeBookFee}) {
+export async function changeStudentCourseAsAdmin({studentId,courseId,requestId,reason,replaceApplicationId,expectedUpdatedAt,allowGradeOverride,includeBookFee,includeMaterialFee,includeClothingFee}) {
   const {data,error}=await (await getSupabase()).rpc('admin_change_student_course',{
     p_student_id:studentId,p_course_id:courseId,p_request_id:requestId,p_reason:reason,
     p_replace_application_id:replaceApplicationId || null,p_expected_updated_at:expectedUpdatedAt || null,
-    p_allow_grade_override:Boolean(allowGradeOverride),p_include_book_fee:Boolean(includeBookFee)
+    p_allow_grade_override:Boolean(allowGradeOverride),p_include_book_fee:Boolean(includeBookFee),p_include_material_fee:Boolean(includeMaterialFee),p_include_clothing_fee:Boolean(includeClothingFee)
   })
   if(error)throw error
   return data

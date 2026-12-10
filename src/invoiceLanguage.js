@@ -6,7 +6,7 @@ export const invoiceVisibleItems = invoice => (invoice.items || []).filter(item=
 
 export function invoiceEnglishText(value,fallback='Course Charge') {
   let text=String(value ?? '')
-  const replacements=[['首期按半月收取，注册费减免。','First month prorated; registration fee waived.'],['首期校车月费','First Month Transportation Fee'],['首期月费','First Month Tuition'],['学期校车费','Semester Transportation Fee'],['学期学费','Semester Tuition'],['书本/材料费','Books / Materials Fee'],['注册费','Registration Fee'],['马立平中文','Ma Liping Chinese'],['课后班','Aftercare'],['中文','Chinese'],['数学','Math'],['阅读','Reading'],['美术','Art'],['音乐','Music'],['舞蹈','Dance'],['营队','Camp'],['（每月 $',' ($'],['，学期 ','/month; '],[' 个月）',' months per semester)'],['·',' - '],['整学期','Full Semester'],['一次性','One-time']]
+  const replacements=[['首期按半月收取，注册费减免。','First month prorated; registration fee waived.'],['首期校车月费','First Month Transportation Fee'],['首期月费','First Month Tuition'],['学期校车费','Semester Transportation Fee'],['学期学费','Semester Tuition'],['书本/材料费','Books / Materials Fee'],['书本费','Books Fee'],['材料费','Materials Fee'],['服装费','Clothing Fee'],['注册费','Registration Fee'],['马立平中文','Ma Liping Chinese'],['课后班','Aftercare'],['中文','Chinese'],['数学','Math'],['阅读','Reading'],['美术','Art'],['音乐','Music'],['舞蹈','Dance'],['营队','Camp'],['（每月 $',' ($'],['，学期 ','/month; '],[' 个月）',' months per semester)'],['·',' - '],['整学期','Full Semester'],['一次性','One-time']]
   for(const [original,english] of replacements) text=text.replaceAll(original,english)
   return hasInvoiceChinese(text) ? fallback : text.trim() || fallback
 }
