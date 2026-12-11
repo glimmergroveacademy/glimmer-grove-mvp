@@ -1,3 +1,5 @@
+import {chineseCourseLevel,chineseLevelLabel,studentChineseLevels,filterStudentGroups} from './src/studentManagementFilters.js'
+import {paidCourseRegistrations,paidTransportStudentIds} from './src/registeredStudents.js'
 import {studentMonthInvoiceNumber,invoiceNumberLabel,invoiceNumberMonth} from './src/invoiceNumbers.js'
 import { config, isProductionConnected } from './src/config.js'
 import { registrationClosedMessage } from './src/registrationPolicy.js'
@@ -116,6 +118,9 @@ const S = {
   adminChildPendingOnly: true,
   adminChildPage: 0,
   adminShowDeletedStudents: false,
+  adminStudentRegisteredOnly: true,
+  adminStudentPage: 0,
+  adminStudentFilters: {query:'',chineseGrade:'',publicGrade:'',school:''},
   transportSchoolFilter: '',
   combinedInvoicePreview: null,
   applicationStudentId: '',
@@ -1036,6 +1041,7 @@ function mapRemoteEnrollment(enrollment) {
   const course = enrollment.courses || {}
   return {
     id: enrollment.id,
+    applicationId: enrollment.application_id,
     studentId: enrollment.student_id,
     status: enrollment.status,
     droppedAt: enrollment.dropped_at || null,
@@ -2179,7 +2185,7 @@ function adminChildSummaryRow(group) {
     ? [...new Set(group.apps.map((app) => adminStatusLabel(app)[0]))].join(' / ')
     : group.transports.length ? '校车申请' : '无申请'
   return `<button class="admin-child-row ${S.adminChildKey === group.key ? 'active' : ''}" data-admin-child="${group.key}">
-    <span><strong>${escapeHtml(group.student)}</strong><small class="student-number">学号：${escapeHtml(group.studentNumber || '待分配')}</small><small>${group.parent} · ${gradeLabel(group.grade) || '年级待填'} · ${group.school || '学校待填'}</small><small>资料：${escapeHtml(adminStudentReviewStatus(group.studentId).label)}</small></span>
+    <span><strong>${escapeHtml(group.student)}</strong><small class="student-number">学号：${escapeHtml(group.studentNumber || '待分配')}</small><small>${group.parent} · ${gradeLabel(group.grade) || '年级待填'} · ${group.school || '学校待填'}</small>${group.chineseLevels?.length?`<small>中文年级：${group.chineseLevels.map(level=>escapeHtml(chineseLevelLabel(level))).join('、')}</small>`:''}<small>资料：${escapeHtml(adminStudentReviewStatus(group.studentId).label)}</small></span>
     <span><b>${group.apps.length}</b><small>课程</small></span>
     <span class="admin-transport-schools"><b>${escapeHtml(transportSchoolNames(group.transports))}</b><small>校车学校</small></span>
     <span><b>${openItems}</b><small>待处理</small></span>
@@ -2197,7 +2203,7 @@ function adminChildDetailPanel(group) {
   const student = S.students.find((item) => item.id === group.studentId)
   return `<article class="admin-child-card admin-child-detail">
       <div class="admin-child-head">
-        <div><h3>${escapeHtml(group.student)}</h3><p class="student-number">学号：${escapeHtml(student?.studentNumber || '待分配')}</p><p>${group.parent} · ${gradeLabel(group.grade) || '年级待填'} · ${group.school || '学校待填'}</p></div>
+        <div><h3>${escapeHtml(group.student)}</h3><p class="student-number">学号：${escapeHtml(student?.studentNumber || '待分配')}</p><p>${group.parent} · ${gradeLabel(student?.grade || group.grade) || '年级待填'} · ${student?.school || group.school || '学校待填'}</p></div>
         <span class="pill">${group.apps.length} 课程 · 校车：${escapeHtml(transportSchoolNames(group.transports))}</span>
       </div>
       <div class="admin-child-grid">
@@ -2422,15 +2428,30 @@ function adminActions(app) {
 }
 
 function enrollmentsPage() {
-  const rows = S.enrollments.filter(termMatches).map((enrollment) => [
-    enrollment.student,
-    gradeLabel(enrollment.grade),
-    enrollment.courseTitle,
-    enrollment.teacherName || '待定',
-    enrollment.school,
-    `<span class="status ${enrollment.droppedAt ? 'pending' : 'paid'}">${enrollment.droppedAt ? '已退课' : statusLabel(enrollment.status)}</span>`
+  const term=S.terms.find(term=>term.id===S.termFilter) || activeTerm()
+  const registrations=paidCourseRegistrations({termId:term?.id,courses,applications:S.applications,enrollments:S.enrollments,invoices:S.invoices})
+  const busStudents=paidTransportStudentIds({termId:term?.id,requests:S.transportRequests,invoices:S.invoices})
+  const registeredStudents=new Set([...registrations.map(item=>item.studentId),...busStudents]),registeredPairs=new Set(registrations.map(item=>item.studentId+':'+item.courseId))
+  const chineseLevels=studentChineseLevels(registrations,courses),filters=S.adminStudentFilters
+  const profiles=new Map(S.students.map(student=>[student.id,student]))
+  const candidates=adminChildApplicationGroups({includeDeleted:S.adminShowDeletedStudents}).map(group=>{const student=profiles.get(group.studentId);return {...group,chineseLevels:[...(chineseLevels.get(group.studentId) || [])],publicGrade:student?.grade || '',publicSchool:normalizeSchoolName(student?.school || '')}}).filter(group=>!S.adminStudentRegisteredOnly || registeredStudents.has(group.studentId))
+  const groups=filterStudentGroups(candidates,filters)
+  const page=childApplicationPage(groups,{pendingOnly:false,query:filters.query,page:S.adminStudentPage})
+  const chineseOptions=[...new Set(courses.filter(course=>!courseIsDeleted(course) && (!course.termId || course.termId===term?.id)).map(chineseCourseLevel).filter(Boolean))].sort((a,b)=>compareCourseGrades([a],[b]))
+  const schoolOptions=[...new Set(S.students.map(student=>normalizeSchoolName(student.school || '').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}))
+  const publicGrades=[...new Set([...gradeLabels,'已毕业',...S.students.map(student=>student.grade).filter(Boolean)])].sort(compareGrades)
+  const controls=`<div class="catalog-filters student-management-filters"><label class="field-label">搜索学生姓名或学号<input class="field-input" type="search" id="student-search" value="${escapeHtml(filters.query)}" placeholder="输入姓名或学号"></label><label class="field-label">马立平中文年级<select class="field-input" id="student-chinese-grade"><option value="">所有中文年级</option>${[...chineseOptions,'__none'].map(level=>`<option value="${escapeHtml(level)}" ${filters.chineseGrade===level?'selected':''}>${escapeHtml(chineseLevelLabel(level))}</option>`).join('')}</select></label><label class="field-label">公立学校年级<select class="field-input" id="student-public-grade"><option value="">所有公立学校年级</option>${publicGrades.map(grade=>`<option value="${escapeHtml(grade)}" ${filters.publicGrade===grade?'selected':''}>${escapeHtml(gradeLabel(grade))}</option>`).join('')}</select></label><label class="field-label">公立小学名称<select class="field-input" id="student-public-school"><option value="">所有学校</option>${[...schoolOptions,'__unfilled'].map(school=>`<option value="${escapeHtml(school)}" ${filters.school===school?'selected':''}>${escapeHtml(school==='__unfilled'?'尚未填写学校':school)}</option>`).join('')}</select></label></div><p class="muted tiny">中文年级取自对应学期已缴费的中文课程；公立学校年级和小学名称取自学生档案。</p>`
+  S.adminStudentPage=page.page
+  const visibleStudents=new Set(page.items.map(group=>group.studentId))
+  const pagination=`<div class="admin-actions admin-child-pagination"><button class="button secondary" type="button" data-student-page="previous" ${page.page===0?'disabled':''}>上一页</button><span>第 ${page.page+1} / ${page.pages} 页 · 共 ${page.total} 人</span><button class="button secondary" type="button" data-student-page="next" ${page.page>=page.pages-1?'disabled':''}>下一页</button></div>`
+  const rows=S.enrollments.filter(enrollment=>visibleStudents.has(enrollment.studentId) && (S.adminStudentRegisteredOnly ? enrollment.termId===term?.id && enrollment.status==='active' && !enrollment.droppedAt && registeredPairs.has(enrollment.studentId+':'+enrollment.courseId) : termMatches(enrollment))).map(enrollment=>[
+    escapeHtml(enrollment.student),gradeLabel(enrollment.grade),escapeHtml(enrollment.courseTitle),escapeHtml(enrollment.teacherName || '待定'),escapeHtml(enrollment.school),
+    `<span class="status ${enrollment.droppedAt?'pending':'paid'}">${enrollment.droppedAt?'已退课':statusLabel(enrollment.status)}</span>`
   ])
-  return `${head('STUDENTS', '学生管理', '查看学生资料、学期确认状态、操作记录和正式报名。', '<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}${termSelector()}<section class="card table-card"><div class="section-title"><div><h2>学生资料与学期确认</h2><p>包含尚未提交报名的学生；点击学生查看资料与历次记录。</p></div><label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-students" ${S.adminShowDeletedStudents ? 'checked' : ''}>显示已删除学生</label></div>${adminChildApplicationQueue()}</section><section class="card table-card"><div class="section-title"><div><h2>正式报名名单</h2><p>${rows.length} 条报名记录</p></div></div>${rows.length ? table(rows, ['学生', '年级', '课程', '老师', '学校', '状态']) : '<p class="muted">暂无正式报名。管理员确认收款并完成入班后显示。</p>'}</section>`
+  const current=term?.id===activeTerm()?.id || S.termFilter==='all'
+  return `${head('STUDENTS','学生管理','查看学生资料、学期确认状态、操作记录和正式报名。','<button class="button secondary" data-backup-csv>⇩ 导出 CSV</button>')}${termSelector()}
+    <section class="card table-card" id="student-management"><div class="section-title"><div><h2>学生资料与学期确认</h2><p>${page.total} 名学生 · 每页最多 5 人${S.adminStudentRegisteredOnly?' · '+escapeHtml(term?termDisplayName(term):'尚未设置当前学期')+'普通课程或校车已付款／部分付款':''}</p></div><div class="admin-child-checkboxes"><label class="deleted-course-toggle"><input type="checkbox" id="student-registered-only" ${S.adminStudentRegisteredOnly?'checked':''}>仅显示${current?'当前':'所选'}学期已注册学生</label><label class="deleted-course-toggle"><input type="checkbox" id="show-deleted-students" ${S.adminShowDeletedStudents?'checked':''}>显示已删除学生</label></div></div>${S.adminStudentRegisteredOnly?'<p class="muted tiny">计普通课程或校车已缴费的学生，不含仅有 Camp 报名；未付款及待审核申请请到“申请”管理。</p>':''}${controls}${page.items.length?adminChildApplicationQueue(page.items,pagination):'<p class="muted">没有符合筛选条件的学生。</p>'+pagination}</section>
+    <section class="card table-card"><div class="section-title"><div><h2>本页学生正式报名名单</h2><p>${rows.length} 条报名记录；部分付款但尚未确认入班的学生仍可在上方查看和管理。</p></div></div>${rows.length?table(rows,['学生','年级','课程','老师','学校','状态']):'<p class="muted">本页学生暂无符合条件的正式报名。</p>'}</section>`
 }
 
 function backupPage() {
@@ -3115,6 +3136,7 @@ function bind() {
     S.termFilter = event.target.value
     S.transportSchoolFilter = ''
     S.adminChildPage = 0
+    S.adminStudentPage = 0
     render()
   })
   $('.composer')?.addEventListener('submit', async (event) => {
@@ -3292,9 +3314,21 @@ function bind() {
     S.adminChildKey = button.dataset.adminChild
     render()
   })
+  const updateStudentSearch=event=>{
+    if(event.isComposing)return
+    const input=event.target,start=input.selectionStart,end=input.selectionEnd
+    S.adminStudentFilters.query=input.value;S.adminStudentPage=0;render()
+    const replacement=$('#student-search');replacement?.focus();try{replacement?.setSelectionRange(start,end)}catch{}
+  }
+  $('#student-search')?.addEventListener('input',updateStudentSearch)
+  $('#student-search')?.addEventListener('compositionend',updateStudentSearch)
+  for(const [id,key] of [['student-chinese-grade','chineseGrade'],['student-public-grade','publicGrade'],['student-public-school','school']])$('#'+id)?.addEventListener('change',event=>{S.adminStudentFilters[key]=event.target.value;S.adminStudentPage=0;render()})
+  $('#student-registered-only')?.addEventListener('change',event=>{S.adminStudentRegisteredOnly=event.target.checked;S.adminStudentPage=0;render()})
+  $$('[data-student-page]').forEach(button=>button.onclick=()=>{S.adminStudentPage=Math.max(0,S.adminStudentPage+(button.dataset.studentPage==='next'?1:-1));render()})
   $('#show-deleted-students')?.addEventListener('change', (event) => {
     S.adminShowDeletedStudents = event.target.checked
     S.adminChildPage = 0
+    S.adminStudentPage = 0
     render()
   })
   $$('[data-pay]').forEach((button) => button.onclick = () => {
