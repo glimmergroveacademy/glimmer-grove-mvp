@@ -1,6 +1,7 @@
 import {chineseCourseLevel,chineseLevelLabel,studentChineseLevels,filterStudentGroups} from './src/studentManagementFilters.js'
 import {paidCourseRegistrations,paidTransportStudentIds} from './src/registeredStudents.js'
 import {studentMonthInvoiceNumber,invoiceNumberLabel,invoiceNumberMonth} from './src/invoiceNumbers.js'
+import {studentTimetable,timetableStates} from './src/studentTimetable.js'
 import {creditReasonOptions,studentCreditBalance,studentCreditPage} from './src/studentCredits.js'
 import {recentTransactionPage} from './src/billingTransactions.js'
 import {chicagoMonth,monthlyRenewalGroups} from './src/monthlyBilling.js'
@@ -1430,7 +1431,7 @@ function parentApplicationsPage() {
       ${stat('$', '需要付款', String(paymentOpen.length), '只在对应申请开放', paymentOpen.length ? 'rust' : 'green')}
     </div>
     <section class="card table-card">
-      <div class="section-title"><div><h2>${campEnabled?'课程与营队申请':'课程申请'}</h2><p>按孩子查看，每门课程单独审核、单独撤回；左右滑动查看更多申请。</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
+      <div class="section-title"><div><h2>课程申请</h2><p>按孩子查看，每门课程单独审核、单独撤回；左右滑动查看更多申请。</p></div><button class="text-button" data-page="children">从孩子档案添加 ›</button></div>
       ${applicationCards(apps)}
     </section>${parentTransportRequestsPanel(transports)}${parentRequestHistoryPanel()}`
 }
@@ -1465,10 +1466,27 @@ function applicationCards(apps) {
     const name=group.student?.name || group.apps[0].student || '未命名学生'
     const grade=group.student?.grade || group.apps[0].grade
     return `<section class="student-application-row" aria-labelledby="student-applications-${index}">
-      <header class="student-application-heading"><div><h3 id="student-applications-${index}">${escapeHtml(name)}</h3><p>${escapeHtml(gradeLabel(grade))} · ${group.apps.length} 项申请</p></div><div class="application-carousel-controls"><button type="button" class="button secondary" data-application-scroll="-1" aria-label="${escapeHtml(name)}的上一项课程申请">‹</button><button type="button" class="button secondary" data-application-scroll="1" aria-label="${escapeHtml(name)}的下一项课程申请">›</button></div></header>
+      <header class="student-application-heading"><div><div class="student-application-name"><h3 id="student-applications-${index}">${escapeHtml(name)}</h3>${group.student && !group.student.deletedAt?`<button class="button secondary compact-action" data-student-timetable="${escapeHtml(group.student.id)}">生成课程表</button>`:''}</div><p>${escapeHtml(gradeLabel(grade))} · ${group.apps.length} 项申请</p></div><div class="application-carousel-controls"><button type="button" class="button secondary" data-application-scroll="-1" aria-label="${escapeHtml(name)}的上一项课程申请">‹</button><button type="button" class="button secondary" data-application-scroll="1" aria-label="${escapeHtml(name)}的下一项课程申请">›</button></div></header>
       <div class="application-carousel" tabindex="0" role="region" aria-label="${escapeHtml(name)}的课程申请，可左右滑动查看">${group.apps.map(compactApplicationCard).join('')}</div>
     </section>`
   }).join('')}</div>`
+}
+
+function showStudentTimetable(studentId) {
+  const student=S.students.find(item=>item.id===studentId),term=activeTerm()
+  if(S.role!=='parent' || !student || student.deletedAt || !term)return
+  const applications=parentApplications().map(app=>({...app,timetableStatus:app.status==='enrolled'?'enrolled':invoicePaidForApplication(app)?'paid':app.status}))
+  const timetable=studentTimetable({applications,courses,studentId,termId:term.id})
+  const entryMarkup=entry=>{
+    const teacher=teacherDisplayName(teacherForCourse(S.teachers,entry.course),'parent',entry.course.teacher || entry.course.teacher_name || '老师')
+    return `<div class="timetable-course timetable-${entry.status}"><strong>${escapeHtml(courseDisplayTitle(entry.course))}</strong><span>${escapeHtml(entry.label)}</span><small>${escapeHtml(teacher)}${entry.course.location?' · '+escapeHtml(entry.course.location):''}</small>${entry.overlap?'<small class="timetable-overlap">时间重叠</small>':''}</div>`
+  }
+  const rows=timetable.slots.map(slot=>[`<span class="timetable-time">${escapeHtml(slot.label)}</span>`,...slot.cells.map(cell=>cell.map(entryMarkup).join(''))])
+  const legend=timetable.statuses.map(status=>`<span class="timetable-legend-item timetable-${status}">${escapeHtml(timetableStates[status])}</span>`).join('')
+  const unscheduled=timetable.unscheduled.length?`<section class="timetable-unscheduled"><h3>未排入周一至周五的申请</h3><ul>${timetable.unscheduled.map(entry=>`<li>${escapeHtml(courseDisplayTitle(entry.course))} · ${escapeHtml(entry.label)} · ${escapeHtml(entry.reason)}</li>`).join('')}</ul></section>`:''
+  $('#modal')?.remove()
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="modal"><div class="modal invoice-modal student-timetable-modal" role="dialog" aria-modal="true" aria-labelledby="student-timetable-title"><div class="modal-head no-print"><h2 id="student-timetable-title">${escapeHtml(student.name)}的课程表</h2><button class="icon-button" data-close>×</button></div><div class="invoice-paper student-timetable-paper"><h2>${escapeHtml(student.name)} · 周课程表</h2><p>${escapeHtml(termDisplayName(term))} · 周一至周五</p><div class="timetable-legend">${legend}</div>${rows.length?table(rows,['时间',...timetable.days]):'<p class="muted">暂无可以排入周一至周五的课程。</p>'}${timetable.hasOverlaps?'<p class="timetable-overlap">部分课程时间重叠，请联系学校确认安排。</p>':''}${unscheduled}<p class="tiny">按当前学期有效课程申请生成，不含营队；已撤回、已拒绝及已退课程不列入。待审核或候补课程尚未确认名额。</p></div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button><button class="button primary" id="student-timetable-print">打印 / 保存 PDF</button></div></div></div>`)
+  modalBind();$('#student-timetable-print').onclick=()=>window.print()
 }
 
 function compactApplicationCard(app) {
@@ -1758,17 +1776,22 @@ function billingPage() {
     const actions = `<div class="admin-actions"><button class="icon-button" data-invoice="${invoice.id}" aria-label="查看账单 ${escapeHtml(invoiceDisplayNumber(invoice))}">▤</button>${admin && !paid && invoice.status!=='void' ? `<button class="button rust compact-action" data-invoice-confirm="${invoice.id}">确认收款</button>` : ''}</div>`
     return [escapeHtml(invoiceDisplayNumber(invoice)), invoicePeriodLabel(invoice), invoice.due, invoice.student, invoice.item, paymentMethodLabel(invoice.method), paymentProgress, `<span class="status ${paid ? 'paid' : 'pending'}">${invoiceWorkflowStatus(invoice)}</span>${invoiceDeliveryStatus(invoice)!==invoiceWorkflowStatus(invoice) ? `<span class="tiny invoice-delivery-state">${invoiceDeliveryStatus(invoice)}</span>` : ''}`, actions]
   })
-  const versionCards=admin ? '' : parentInvoiceVersions().map(version=>{
-    const invoice=publishedInvoiceModel(version)
+  const parentInvoiceRows=admin ? [] : parentInvoiceVersions().map(version=>{
+    const invoice=publishedInvoiceModel(version),number=escapeHtml(invoiceDisplayNumber(invoice))
     const latest=visibleInvoices.some(item=>item.versionId===version.id)
     const paymentLabel=version.isPaymentVersion ? version.currentBalance===0 ? '已结清' : version.payable ? '待付款' : '付款已暂停' : '仅供查看'
-    return `<article class="published-invoice-card"><div class="section-title"><div><strong>${escapeHtml(invoiceDisplayNumber(invoice))}</strong><p>第 ${version.versionNumber} 版 · ${version.isPaymentVersion?'指定付款版本':latest?'最新公开版本':'参考版本'}</p></div><span class="status ${version.isPaymentVersion && version.currentBalance===0?'paid':'pending'}">${paymentLabel}</span></div><p>${escapeHtml(invoice.student)} · ${escapeHtml(invoicePeriodLabel(invoice))}</p><div class="payment-progress"><strong>账单总额 ${usd(invoice.total || 0)}</strong><span>该版本已付 ${usd(invoice.paid || 0)}</span><span>生成于 ${escapeHtml(formatStudentStampTime(version.createdAt))}</span></div><div class="admin-actions"><button class="button secondary" data-version-view="${version.id}">查看</button><button class="button primary" data-version-download="${version.id}">下载 PDF</button></div></article>`
-  }).join('')
+    return [
+      `<span class="parent-invoice-number">${number}</span><span class="parent-invoice-meta">${escapeHtml(invoice.student)} · ${escapeHtml(invoicePeriodLabel(invoice))}</span><span class="parent-invoice-meta">第 ${version.versionNumber} 版<span class="parent-invoice-generated"> · ${escapeHtml(formatStudentStampTime(version.createdAt))}</span></span>`,
+      `<strong class="parent-invoice-total">${usd(invoice.total || 0)}</strong><span class="parent-invoice-meta">该版已付 ${usd(invoice.paid || 0)}</span>${version.isPaymentVersion && version.currentBalance!=null?`<span class="parent-invoice-meta">余额 ${usd(version.currentBalance)}</span>`:''}`,
+      `<span class="status ${version.isPaymentVersion && version.currentBalance===0?'paid':'pending'}">${paymentLabel}</span><span class="parent-invoice-meta">${version.isPaymentVersion?'指定付款版本':latest?'最新公开版本':'参考版本'}</span>`,
+      `<div class="admin-actions"><button class="button secondary compact-action" data-version-view="${version.id}" aria-label="查看账单 ${number}">查看</button><button class="button primary compact-action" data-version-download="${version.id}" aria-label="下载账单 ${number}">下载<span class="parent-invoice-pdf-label"> PDF</span></button></div>`
+    ]
+  })
   return `${head('BILLING', admin ? '财务与账单' : '账单与付款', admin ? '管理账单、收款、付款提醒及账户余额。' : '这里显示学校已公开的账单版本，可查看或下载。PDF 内容以该版本生成时为准。',admin?'<button class="button secondary" type="button" data-student-credits>学生抵扣余额</button>':'')}
     ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张账单`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : `${billingReminderCard()}${paymentGateCard()}`}
     ${creditAccountPanel()}
     ${admin ? combinedBillingDrafts() : ''}
-    <section class="card table-card" id="recent-transactions"><div class="section-title"><div><h2>${admin ? '最近交易' : '账单历史'}</h2><p>${admin ? escapeHtml(termDisplayName(activeTerm()))+' · '+transactionPage.total+' 条账单' : parentInvoiceVersions().length+' 个公开版本'}</p></div>${admin ? '<button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button>' : ''}</div>${transactionControls}${admin ? table(rows, ['账单', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', ''])+transactionPagination : `<div class="published-invoice-grid">${versionCards || '<p class="muted">暂无已公开的账单。学校公开后，您可以在这里查看和下载。</p>'}</div>`}</section>`
+    <section class="card table-card" id="recent-transactions"><div class="section-title"><div><h2>${admin ? '最近交易' : '账单历史'}</h2><p>${admin ? escapeHtml(termDisplayName(activeTerm()))+' · '+transactionPage.total+' 条账单' : parentInvoiceVersions().length+' 个公开版本'}</p></div>${admin ? '<button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button>' : ''}</div>${transactionControls}${admin ? table(rows, ['账单', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', ''])+transactionPagination : `<div class="parent-invoice-list">${parentInvoiceRows.length?table(parentInvoiceRows,['账单','金额','付款状态','操作']):'<p class="muted">暂无已公开的账单。学校公开后，您可以在这里查看和下载。</p>'}</div>`}</section>`
 }
 
 const creditBalance=studentId=>studentCreditBalance(S.credits,studentId)
@@ -3017,6 +3040,7 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $$('[data-student-timetable]').forEach(button=>button.onclick=()=>showStudentTimetable(button.dataset.studentTimetable))
   const transactionSearch=event=>{
     if(event.isComposing)return
     const position=event.target.selectionStart,value=event.target.value
@@ -4229,9 +4253,18 @@ function showTransportSubmitSuccess(student,payload,replaced) {
   button.focus()
 }
 
+function showTransportApprovedConflict(message) {
+  $('#transport-failure-layer')?.remove()
+  const previous=document.activeElement
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="transport-failure-layer"><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="transport-failure-title" aria-describedby="transport-failure-description"><div class="modal-head"><h2 id="transport-failure-title">校车申请失败</h2></div><div class="modal-content"><p id="transport-failure-description">${escapeHtml(message)}</p></div><div class="modal-actions"><button class="button primary" id="transport-failure-close">知道了</button></div></div></div>`)
+  const button=$('#transport-failure-close'),close=()=>{$('#transport-failure-layer')?.remove();if(previous?.isConnected)previous.focus()}
+  button.onclick=close;$('#transport-failure-layer').onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();close()}else if(event.key==='Tab'){event.preventDefault();button.focus()}}
+  button.focus()
+}
+
 async function handleTransportSubmit(event) {
   event.preventDefault()
-  if (S.transportSubmitting || $('#transport-success-layer') || $('#transport-replace-layer')) return
+  if (S.transportSubmitting || $('#transport-success-layer') || $('#transport-replace-layer') || $('#transport-failure-layer')) return
   if (!requireParentProfileForAction()) return
   const form=event.currentTarget
   const submit=form.querySelector('button[type="submit"]')
@@ -4244,6 +4277,8 @@ async function handleTransportSubmit(event) {
   try {
     if (!student) throw new Error('请先选择孩子')
     if (!canEditChild(student.id)) throw new Error('当前权限不允许提交校车申请')
+    const approved=S.transportRequests.find(request=>request.studentId===studentId && transportRequestInTerm(request,activeTerm()?.id) && ['approved','active'].includes(request.status))
+    if(approved)throw new Error(`申请失败：该学生本学期已有通过的 ${approved.schoolName} 校车申请。如需修改，请联系学校。`)
     if (studentNeedsTermReview(student)) {feedback('请先核对本学期资料。');return openStudentTermReview(student)}
     const destination = resolveTransportDestination(S.transportDestinations,activeTerm()?.id,student.school,$('#transport-destination')?.value)
     if (!destination) throw new Error('当前学期未设置该学校的校车价格，请选择已配置的目的地或联系学校')
@@ -4314,7 +4349,8 @@ async function handleTransportSubmit(event) {
         updateTransportPrice()
       } catch {}
     }
-    toast(error.message || '校车申请提交失败')
+    if(error.message?.includes('如需修改，请联系学校'))showTransportApprovedConflict(error.message)
+    else toast(error.message || '校车申请提交失败')
   } finally {
     S.transportSubmitting=false
     const currentSubmit=$('#transport-form button[type="submit"]')

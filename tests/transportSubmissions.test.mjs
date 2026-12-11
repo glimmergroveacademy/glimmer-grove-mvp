@@ -838,6 +838,37 @@ test('One current transport per child/term; replacement requires current confirm
       await identity(4);assert.equal(await balance(children[1]),800)
       await system()
     })
+    await t.test('An approved current-term bus application cannot be replaced even with explicit confirmation; cancellation and future terms remain independent',async()=>{
+      await system();await db.exec(await sql('migrations/20261211070000_protect_approved_transport_applications.sql'))
+      await identity(1)
+      const child=await rpc('save_my_student',[JSON.stringify({full_name:'Protected bus student',grade:'Grade 1',elementary_school:'School A',pediatrician_name:'Clinic',pediatrician_phone:'555',allergies:'None',emergency_contacts:[{name:'Aunt',phone:'555',relationship:'Aunt'}],review_term_id:id(51),confirm_term_review:true}),null])
+      const send=(replace=null,stamp=null,destination=id(62),price=55000)=>rpc('submit_transport_request',[child.id,destination,'booster','New pickup',price,null,replace,stamp])
+      const created=await send()
+      await identity(4);await db.query("insert into transport_destinations(id,term_id,school_name,semester_fee_cents) values($1,$2,'New School',66000)",[id(801),id(51)])
+      for(const status of ['approved','active']){
+        await db.query('update transport_requests set status=$1 where id=$2',[status,created.id])
+        const existing=(await db.query('select * from transport_requests where id=$1',[created.id])).rows[0]
+        const events=(await db.query('select count(*)::int n from parent_request_events where student_id=$1',[child.id])).rows[0].n
+        await identity(1)
+        await assert.rejects(send(),/已有通过的 School A 校车申请.*联系学校/)
+        await assert.rejects(send(existing.id,existing.updated_at),/已有通过的 School A 校车申请/)
+        await assert.rejects(send(existing.id,existing.updated_at,id(801),66000),/已有通过的 School A 校车申请/)
+        assert.deepEqual((await db.query('select * from transport_requests where id=$1',[created.id])).rows[0],existing)
+        assert.equal((await db.query('select count(*)::int n from parent_request_events where student_id=$1',[child.id])).rows[0].n,events)
+        await identity(4)
+      }
+      await rpc('cancel_transport_seat',[created.id]);await identity(1)
+      const replacement=await send();assert.equal(replacement.requires_confirmation,true)
+      const resubmitted=await send(replacement.existing.id,replacement.existing.updatedAt)
+      assert.equal(resubmitted.status,'pending')
+      await identity(4);await db.query("update transport_requests set status='approved' where id=$1",[resubmitted.id])
+      await system();await db.query("insert into terms(id,name,year,season,starts_on,ends_on,status) values($1,'Future Spring',2028,'spring','2028-01-01','2028-05-31','draft')",[id(802)])
+      await db.query("insert into transport_destinations(id,term_id,school_name,semester_fee_cents) values($1,$2,'School A',55000)",[id(803),id(802)])
+      await db.exec("update terms set status='closed' where status='active'");await db.query("update terms set status='active' where id=$1",[id(802)])
+      await identity(1);await rpc('confirm_student_term_review',[child.id,id(802)])
+      const future=await send(null,null,id(803));assert.equal(future.status,'pending','last term approval must not block the next term')
+      await system()
+    })
     await db.exec('reset role;set role anon');await assert.rejects(db.query('select * from parent_request_events'),/permission denied/)
     await assert.rejects(rpc('my_transport_waitlist_positions'),/permission denied/)
   } finally {await db.close()}
