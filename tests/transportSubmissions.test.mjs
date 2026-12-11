@@ -751,6 +751,93 @@ test('One current transport per child/term; replacement requires current confirm
       assert.equal((await db.query('select is_published from invoice_versions where id=$1',[firstAuto.payment_version_id])).rows[0].is_published,true)
       await system()
     })
+    await t.test('Pending billing renews monthly courses and bus only within term, preserves enrollment and receipts, and merges same-month fees idempotently',async()=>{
+      await system();await db.exec(await sql('migrations/20261211050000_pending_and_monthly_invoices.sql'))
+      await identity(1)
+      const child=await rpc('save_my_student',[JSON.stringify({full_name:'Renewal Student',grade:'Grade 1',elementary_school:'School A',pediatrician_name:'Clinic',pediatrician_phone:'555',allergies:'None',emergency_contacts:[{name:'Aunt',phone:'555',relationship:'Aunt'}],review_term_id:id(51),confirm_term_review:true}),null])
+      await system()
+      for(const [n,category] of [[601,'数学'],[602,'数学'],[603,'Camp'],[604,'音乐']])await db.query("insert into courses(id,term_id,title,category,status,semester_tuition_cents,monthly_tuition_cents,tuition_cents,book_fee_cents,first_month_tuition_cents,last_month_tuition_cents) values($1,$2,$3,$4,'open',15000,3000,15000,500,1000,1500)",[id(n),id(51),'Renewal '+n,category])
+      const enroll=async(n,monthly)=>{await identity(1);const a=await rpc('submit_parent_course_application',[child.id,id(n),monthly?'按月支付':'一次性付清',true,false,false]);await identity(4);await rpc('decide_course_application',[a.id,'accepted']);return a.id}
+      const monthly=await enroll(601,true),semester=await enroll(602,false)
+      await system();await db.query("insert into transport_destinations(id,term_id,school_name,semester_fee_cents,monthly_fee_cents) values($1,$2,'Renewal School',10000,2000)",[id(609),id(51)])
+      await db.query("insert into transport_requests(id,parent_id,student_id,term_id,destination_id,school_name,semester_fee_cents,monthly_fee_cents,service_type,seat_requirement,status) values($1,$2,$3,$4,$5,'Renewal School',10000,2000,'放学校车','booster','active')",[id(610),id(1),child.id,id(51),id(609)])
+      const buses=[id(610)]
+      const preview=(apps,month,bus=buses)=>rpc('preview_combined_invoice',[child.id,id(51),apps,bus,'pending',month])
+      const make=async(apps,month,key,bus=buses)=>{const draft=await preview(apps,month,bus);return rpc('create_itemized_invoice',[child.id,id(51),apps,bus,'pending',month,draft.preview_token,{},month+'-20',id(key),'Monthly billing',false,[],[]])}
+      await identity(4)
+      const first=await make([monthly,semester],'2027-08',611)
+      const firstState=(await db.query('select * from invoices where id=$1',[first.invoice_id])).rows[0]
+      await rpc('record_manual_invoice_payment',[first.invoice_id,firstState.total_cents,'quickpay','FIRST-MONTH-RENEWAL','',id(612)])
+      await rpc('finalize_course_enrollment',[monthly]);await rpc('finalize_course_enrollment',[semester])
+      const appsBefore=(await db.query('select * from applications where id=any($1::uuid[]) order by id',[[monthly,semester]])).rows
+      const catalog=(await db.query('select * from courses order by id')).rows
+      const receipts=(await db.query('select * from payments order by id')).rows
+      const september=await preview([monthly],'2027-09')
+      assert.equal(september.lines.length,2);assert.equal(september.lines.reduce((s,l)=>s+l.amount_cents,0),5000)
+      assert.ok(september.lines.every(l=>['tuition','transport'].includes(l.component)))
+      await assert.rejects(preview([semester],'2027-09'),/没有有效月付/)
+      await assert.rejects(preview([monthly],'2028-01'),/不在项目收费学期/)
+      const final=await preview([monthly],'2027-12');assert.equal(final.lines.find(l=>l.component==='tuition').amount_cents,1500)
+      await identity(1);await assert.rejects(preview([monthly],'2027-09'),/只有管理员/);await identity(4)
+      const result=await make([monthly],'2027-09',613)
+      const retry=await rpc('create_itemized_invoice',[child.id,id(51),[monthly],buses,'pending','2027-09',september.preview_token,{},'2027-09-20',id(613),'Monthly billing',false,[],[]])
+      assert.equal(retry.invoice_id,result.invoice_id)
+      await assert.rejects(make([monthly],'2027-09',614),/已开票/)
+      assert.deepEqual((await db.query('select * from applications where id=any($1::uuid[]) order by id',[[monthly,semester]])).rows,appsBefore,'renewal invoices do not reset enrolled students')
+      const paid=await rpc('record_manual_invoice_payment',[result.invoice_id,2000,'quickpay','PARTIAL-RENEWAL','',id(615)])
+      const extra=await enroll(604,false)
+      const appended=await make([extra],'2027-09',616,[])
+      assert.equal(appended.invoice_id,result.invoice_id,'newly approved fees use another version of the same student-month bill')
+      const updated=(await db.query('select * from invoices where id=$1',[result.invoice_id])).rows[0]
+      assert.equal(updated.paid_cents,2000);assert.ok(updated.total_cents>5000);assert.equal(updated.status,'partial')
+      assert.equal((await db.query('select count(*)::int n from invoices where student_id=$1 and period_key=$2',[child.id,'2027-09'])).rows[0].n,1)
+      assert.deepEqual((await db.query('select * from courses order by id')).rows,catalog)
+      assert.deepEqual((await db.query('select * from payments where id=any($1::uuid[]) order by id',[receipts.map(p=>p.id)])).rows,receipts)
+      await system()
+    })
+    await t.test('Student credits are isolated between siblings, authorize shared payers and preserve payable invoice snapshots after applying credit',async()=>{
+      await system();await db.exec(await sql('migrations/20261211060000_student_credit_balances.sql'))
+      const children=[]
+      for(const name of ['Credit Student A','Credit Student B']){
+        await identity(1)
+        children.push(await rpc('save_my_student',[JSON.stringify({full_name:name,grade:'Grade 1',elementary_school:'School A',pediatrician_name:'Clinic',pediatrician_phone:'555',allergies:'None',emergency_contacts:[{name:'Aunt',phone:'555',relationship:'Aunt'}],review_term_id:id(51),confirm_term_review:true}),null]))
+      }
+      await identity(4)
+      const adjust=(child,amount,key,reason='refer bonus')=>rpc('adjust_student_credit',[child.id,amount,reason,id(key)])
+      const a=await adjust(children[0],500,701);assert.equal(await adjust(children[0],500,701),a)
+      await assert.rejects(adjust(children[1],500,701),/标识不匹配/)
+      await adjust(children[1],800,702,'sibling discount')
+      await assert.rejects(adjust(children[0],-501,703),/不能小于/)
+      await assert.rejects(rpc('adjust_family_credit',[id(1),100,'Old client',id(704)]),/按学生/)
+      await system()
+      const number=(await db.query('select student_number from students where id=$1',[children[0].id])).rows[0].student_number
+      await db.query("insert into invoices(id,parent_id,student_id,term_id,item_key,label,total_cents,base_amount_cents,status,invoice_number,period_key) values($1,$2,$3,$4,'student-credit','Tuition',1000,1000,'unpaid',$5,'2027-09')",[id(705),id(1),children[0].id,id(51),number+'-202709'])
+      const balance=async child=>(await db.query('select coalesce(sum(amount_cents),0)::int n from family_credit_ledger where student_id=$1',[child.id])).rows[0].n
+      await identity(1);await assert.rejects(adjust(children[0],100,706),/只有管理员/)
+      assert.equal(await rpc('apply_student_credit',[id(705),id(707)]),500)
+      assert.equal(await rpc('apply_student_credit',[id(705),id(707)]),0)
+      assert.equal(await balance(children[0]),0);assert.equal(await balance(children[1]),800)
+      await identity(4)
+      const invoice=(await db.query('select * from invoices where id=$1',[id(705)])).rows[0]
+      assert.equal(invoice.total_cents,500);assert.equal(invoice.credit_cents,500)
+      await identity(1)
+      const doc=(await rpc('my_invoice_versions')).find(v=>v.invoiceId===id(705) && v.isPaymentVersion)
+      assert.equal(doc.payable,true);assert.equal(doc.currentBalance,5,'remaining balance remains payable after a credit receipt')
+      await assert.rejects(rpc('apply_student_credit',[id(705),id(708)]),/没有可用/)
+      await identity(2);assert.equal((await db.query('select * from family_credit_ledger where student_id=any($1::uuid[])',[children.map(c=>c.id)])).rows.length,0)
+      assert.equal((await rpc('my_student_credit_ledger')).length,0)
+      await assert.rejects(rpc('apply_student_credit',[id(705),id(709)]),/权限/)
+      await system();await db.query('insert into student_guardians(student_id,parent_id,granted_by) values($1,$2,$3)',[children[0].id,id(2),id(1)])
+      await db.query("insert into parent_sharing_permissions(owner_id,recipient_email,permission) select $1,lower(email),'view' from auth.users where id=$2 on conflict(owner_id,recipient_email) do update set permission='view'",[id(1),id(2)])
+      await identity(4);await adjust(children[0],100,710,'Special school adjustment')
+      await identity(2);assert.equal(await balance(children[0]),100);assert.equal(await balance(children[1]),0)
+      assert.ok((await rpc('my_student_credit_ledger')).every(entry=>entry.student_id===children[0].id))
+      await assert.rejects(rpc('apply_student_credit',[id(705),id(711)]),/权限/)
+      await system();await db.query("update parent_sharing_permissions set permission='pay' where owner_id=$1 and recipient_email=(select lower(email) from auth.users where id=$2)",[id(1),id(2)])
+      await identity(2);assert.equal(await rpc('apply_student_credit',[id(705),id(712)]),100)
+      await identity(4);assert.equal(await balance(children[1]),800)
+      await system()
+    })
     await db.exec('reset role;set role anon');await assert.rejects(db.query('select * from parent_request_events'),/permission denied/)
     await assert.rejects(rpc('my_transport_waitlist_positions'),/permission denied/)
   } finally {await db.close()}

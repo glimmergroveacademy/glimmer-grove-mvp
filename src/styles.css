@@ -232,5 +232,8 @@
 @media(max-width:650px){.application-carousel{grid-auto-columns:calc((100% - 12px)/1.12)}.compact-application-title{min-height:0}.application-card.compact-application-card{min-height:230px}.student-application-heading h3{font-size:16px}}
 
 .student-number{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.modal.student-credit-modal{width:min(760px,100%)}
+.student-credit-modal table{min-width:0;width:100%;table-layout:fixed}.student-credit-modal th,.student-credit-modal td{white-space:normal;overflow-wrap:anywhere}.student-credit-modal th:last-child,.student-credit-modal td:last-child{width:24%;text-align:right}.student-credit-modal .admin-actions{flex-wrap:wrap}
+@media(max-width:650px){.student-credit-modal th,.student-credit-modal td{padding:10px 6px;font-size:12px}}
 
 .admin-child-invoice-list{flex:1;min-width:0;display:grid;gap:10px}.admin-child-invoice-list>strong{margin-bottom:0}.admin-child-invoice-entry{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border:1px solid var(--line);border-radius:10px;padding:12px}.admin-child-invoice-description{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}.admin-child-invoice-description>b{font-size:13px;color:var(--green)}.admin-child-invoice-entry .admin-actions{gap:8px;align-items:center}@media(max-width:650px){.admin-child-invoice-list{width:100%}.admin-child-invoice-description{flex-basis:100%}.admin-child-invoice-entry .admin-actions .button{flex:1 1 140px}}

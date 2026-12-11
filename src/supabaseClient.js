@@ -43,7 +43,7 @@ export async function loadPortalData({ role, userId } = {}) {
   ])
 
   const [creditResult, destinationResult, homeworkResult] = await Promise.all([
-    supabase.from('family_credit_ledger').select('*').order('created_at', { ascending: false }),
+    supabase.rpc('my_student_credit_ledger'),
     supabase.from('transport_destinations').select('*').order('school_name'),
     supabase.from('teacher_weekly_updates').select('id,course_id,teacher_id,title,due_on,homework,week_key,published_at,teacher_homework_files(id,file_name,mime_type,size_bytes,status)').eq('status','published').is('deleted_at',null).order('published_at',{ascending:false})
   ])
