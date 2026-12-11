@@ -71,6 +71,6 @@ export function demoCombinedInvoiceDraft(group,{student,parent,term,courses,invo
     add('registration',student.id,'registration',`full-semester:${term.id}`,'注册费',5000,true)
     lines.unshift(lines.pop())
   }
-  return {student:{id:student.id,name:student.name,grade:student.grade},parent:{id:parent.id,name:parent.full_name,email:parent.email,phone:parent.phone},
+  return {student:{id:student.id,name:student.name,grade:student.grade,studentNumber:student.studentNumber},parent:{id:parent.id,name:parent.full_name,email:parent.email,phone:parent.phone},
     term:{id:term.id,name:term.name,year:term.year,season:term.season},month:period,plan,lines,preview_token:'local-demo'}
 }

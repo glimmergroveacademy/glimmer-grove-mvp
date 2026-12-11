@@ -42,10 +42,14 @@ test('Term review requires complete health, is atomic per child/term, follows sh
     for(const key of ['pediatrician_name','pediatrician_phone','allergies']) await assert.rejects(()=>save({...payload,[key]:' '}),/请填写/)
     await assert.rejects(()=>db.query('insert into applications(parent_id,student_id,term_id) values($1,$2,$3)',[id(1),child,term]),/核对并保存/)
     await save(payload);assert.equal(await status(child,term),true);assert.equal(await status(sibling,term),false,'siblings review separately')
+    await system();await db.exec(await sql('migrations/20261211010000_permanent_student_numbers.sql'));await identity(1)
+    const fixedNumber=(await db.query('select student_number from students where id=$1',[child])).rows[0].student_number
+    assert.match(fixedNumber,/^GGA-\d{6,}$/);assert.equal(await status(child,term),true,'assigning a fixed number preserves an existing valid term review')
     const app=(await db.query('insert into applications(parent_id,student_id,term_id) values($1,$2,$3) returning id',[id(1),child,term])).rows[0].id
     await db.query('insert into application_course_choices(application_id,course_id) values($1,$2)',[app,id(60)])
     const fresh=await save({full_name:'New Child',grade:'PreK',elementary_school:'School',...health,review_term_id:term,confirm_term_review:true})
     assert.equal(await status(fresh.id,term),true,'new child save and snapshot review agree after normalization')
+    assert.match((await db.query('select student_number from students where id=$1',[fresh.id])).rows[0].student_number,/^GGA-\d{6,}$/,'normal child registration allocates a permanent number')
     await assert.rejects(()=>db.query('update student_term_reviews set reviewed_at=now()'),/permission denied/)
     await assert.rejects(()=>rpc('student_review_snapshot',[child]),/permission denied/)
     await identity(3);await assert.rejects(()=>rpc('confirm_student_term_review',[child,term]),/权限/)
@@ -74,6 +78,7 @@ test('Term review requires complete health, is atomic per child/term, follows sh
     await identity(2);await rpc('confirm_student_term_review',[child,next]);assert.equal(await status(child,next),true)
     await system();await rpc('advance_student_grades',[`${year+1}-08-01`])
     await identity(1);assert.equal(await status(child,next),false,'automatic grade change requires a fresh review')
+    assert.equal((await db.query('select student_number from students where id=$1',[child])).rows[0].student_number,fixedNumber,'shared confirmation, a new term and annual grade advancement retain the same student number')
     await rpc('confirm_student_deletion',[fresh.id,'New Child']);assert.equal(await status(fresh.id,term),false,'archived child never has a valid review')
   } finally {await db.close()}
 })

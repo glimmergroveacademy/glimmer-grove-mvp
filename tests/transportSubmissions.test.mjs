@@ -623,6 +623,74 @@ test('One current transport per child/term; replacement requires current confirm
       await assert.rejects(rpc('admin_change_student_course',[secondChild.id,id(411),id(426),'No room',null,null,true,true]),/名额已满/)
       assert.equal((await db.query('select count(*)::int n from applications where student_id=$1',[secondChild.id])).rows[0].n,0,'capacity failure cannot create half an adjustment')
     })
+    await t.test('Fixed student-month invoice numbers support simultaneous published versions without duplicate bills or payment accounts',async()=>{
+      await system()
+      await db.exec(await sql('migrations/20261210050000_separate_course_fees.sql'))
+      await db.exec(await sql('migrations/20261211010000_permanent_student_numbers.sql'))
+      await db.exec(await sql('migrations/20261211020000_student_month_invoice_versions.sql'))
+      await db.exec(await sql('migrations/20261211030000_manual_invoice_payment_versions.sql'))
+      await identity(1)
+      const child=await rpc('save_my_student',[JSON.stringify({full_name:'Numbered Student',grade:'Grade 1',elementary_school:'School A',pediatrician_name:'Clinic',pediatrician_phone:'555',allergies:'None',emergency_contacts:[{name:'Aunt',phone:'555',relationship:'Aunt'}],review_term_id:id(51),confirm_term_review:true}),null])
+      const schoolNumber=(await db.query('select student_number from students where id=$1',[child.id])).rows[0].student_number
+      await system()
+      for(const [n,category] of [[501,'数学'],[502,'数学'],[503,'Camp'],[504,'Camp']])await db.query("insert into courses(id,term_id,title,category,status,semester_tuition_cents,tuition_cents,book_fee_cents) values($1,$2,$3,$4,'open',10000,10000,0)",[id(n),id(51),'Numbered '+n,category])
+      const enroll=async n=>{
+        await identity(1);const app=await rpc('submit_parent_course_application',[child.id,id(n),'Numbering test',false,false,false]);await identity(4);await rpc('decide_course_application',[app.id,'accepted']);return app.id
+      }
+      const make=async(app,key)=>{
+        const params=[child.id,id(51),[app],[],'semester','2027-08']
+        const draft=await rpc('preview_combined_invoice',params)
+        assert.equal(draft.student.studentNumber,schoolNumber)
+        return rpc('create_customized_invoice',[...params,draft.preview_token,{},'2027-08-20',id(key),'Numbered invoice',false])
+      }
+      const app=await enroll(501),result=await make(app,510)
+      assert.equal(result.invoice_number,schoolNumber+'-202708')
+      const state=async()=>(await db.query('select * from invoices where id=$1',[result.invoice_id])).rows[0]
+      const versions=async()=>(await db.query('select * from invoice_versions where invoice_id=$1 order by version_number',[result.invoice_id])).rows
+      const first=(await versions()).at(-1)
+      await rpc('set_invoice_version_visibility',[first.id,true,'2027-08'])
+      assert.equal((await state()).payment_version_id,null,'publishing does not choose a payment version')
+      await rpc('set_invoice_payment_version',[first.id,true])
+      assert.equal((await state()).payment_version_id,first.id)
+      await assert.rejects(rpc('set_invoice_version_visibility',[first.id,true,'2027-09']),/编号中的月份一致/)
+      const items=(await db.query('select * from invoice_items where invoice_id=$1',[result.invoice_id])).rows
+      const changes=items.map(item=>({id:item.id,description:item.description,billing_period:item.billing_period,amount_cents:item.amount_cents,excluded:false}))
+      changes[0].description='Special Tuition Adjustment';changes[0].amount_cents+=1000
+      const catalogBefore=(await db.query('select * from courses where id=$1',[id(501)])).rows[0]
+      await rpc('revise_school_invoice',[result.invoice_id,(await state()).revision,changes,'Special version','2027-08-20','Adjusted for family request',false,id(511)])
+      const second=(await versions()).at(-1)
+      assert.equal((await state()).payment_version_id,null,'editing fees pauses payment until an administrator explicitly chooses')
+      await assert.rejects(rpc('set_invoice_payment_version',[first.id,true]),/收费内容不一致/)
+      assert.ok(second.version_number>first.version_number)
+      await rpc('set_invoice_version_visibility',[second.id,true,'2027-08'])
+      assert.equal((await state()).payment_version_id,null)
+      await rpc('set_invoice_payment_version',[second.id,true])
+      assert.equal((await versions()).filter(v=>v.is_published).length,2)
+      assert.equal((await state()).invoice_number,result.invoice_number)
+      assert.equal((await versions()).find(v=>v.id===first.id).document.total,first.document.total)
+      assert.deepEqual((await db.query('select * from courses where id=$1',[id(501)])).rows[0],catalogBefore)
+      await identity(1)
+      const visible=(await rpc('my_invoice_versions')).filter(v=>v.invoiceId===result.invoice_id)
+      assert.equal(visible.length,2);assert.equal(visible.filter(v=>v.payable).length,1);assert.equal(visible.find(v=>v.payable).id,second.id)
+      await assert.rejects(rpc('set_invoice_payment_version',[first.id,true]),/只有管理员/)
+      assert.equal((await db.query('select id from invoice_versions where invoice_id=$1',[result.invoice_id])).rows.length,2,'both PDFs are accessible under the existing family policy')
+      await identity(2);assert.equal((await rpc('my_invoice_versions')).some(v=>v.invoiceId===result.invoice_id),false)
+      await identity(4)
+      const another=await enroll(502)
+      await assert.rejects(make(another,512),/本月已有账单/)
+      assert.equal((await db.query('select count(*)::int n from invoices where invoice_number=$1',[result.invoice_number])).rows[0].n,1)
+      assert.equal((await db.query('select count(*)::int n from payments where invoice_id=$1',[result.invoice_id])).rows[0].n,0)
+      await rpc('record_manual_invoice_payment',[result.invoice_id,1000,'quickpay','ONE-SHARED-RECEIPT','',id(515)])
+      assert.equal((await state()).payment_version_id,second.id,'receipts do not replace the chosen commercial version')
+      assert.equal((await db.query('select count(*)::int n from payments where invoice_id=$1',[result.invoice_id])).rows[0].n,1)
+      await rpc('set_invoice_payment_version',[second.id,false]);assert.equal((await state()).payment_version_id,null)
+      await rpc('set_invoice_payment_version',[second.id,true])
+      await rpc('set_invoice_version_visibility',[second.id,false]);assert.equal((await state()).payment_version_id,null,'hiding the payment document disables payment')
+      await rpc('set_invoice_version_visibility',[second.id,true,'2027-08']);await rpc('set_invoice_payment_version',[second.id,true])
+      const campOne=await make(await enroll(503),513),campTwo=await make(await enroll(504),514)
+      assert.equal(campOne.invoice_number,schoolNumber+'-202708-C01');assert.equal(campTwo.invoice_number,schoolNumber+'-202708-C02')
+      await system()
+    })
     await db.exec('reset role;set role anon');await assert.rejects(db.query('select * from parent_request_events'),/permission denied/)
     await assert.rejects(rpc('my_transport_waitlist_positions'),/permission denied/)
   } finally {await db.close()}

@@ -1,3 +1,4 @@
+import {invoiceNumberLabel} from './invoiceNumbers.js'
 import { invoiceEnglishText,invoiceEnglishStatus,invoiceVisibleItems } from './invoiceLanguage.js'
 
 export const invoiceEmailSender='glimmergroveacademy@gmail.com'
@@ -10,7 +11,7 @@ export function invoiceEmailDraft(invoice) {
   const parent=invoice.snapshot?.parent || {},student=invoice.snapshot?.student || {},school=invoice.snapshot?.school || {}
   const to=String(parent.email || invoice.parentEmail || '').trim()
   if(!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(to)) throw new Error('这张账单缺少有效的家长邮箱，请先补全后再起草邮件')
-  const number=String(invoice.number || invoice.id || '').replace(/[\r\n]/g,' ')
+  const number=String(invoiceNumberLabel(invoice)).replace(/[\r\n]/g,' ')
   const name=student.name || invoice.student || 'Student'
   const total=Number(invoice.total || 0),paid=Number(invoice.paid || 0),due=Math.max(0,total-paid)
   const lines=invoiceVisibleItems(invoice).map(item=>`- ${invoiceEnglishText(item.description,'Course / Transportation Charge')} (${invoiceEnglishText(item.billingPeriod || 'Full Semester','Full Semester')}): ${money(item.amount || 0)}`)

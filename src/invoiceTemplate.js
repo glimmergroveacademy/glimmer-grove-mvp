@@ -1,3 +1,4 @@
+import {invoiceNumberLabel} from './invoiceNumbers.js'
 import { invoiceEnglishText,invoiceEnglishGrade,invoiceEnglishStatus,invoiceSchoolAddress,invoiceVisibleItems } from './invoiceLanguage.js'
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char])
@@ -5,13 +6,14 @@ const money = cents => new Intl.NumberFormat('en-US',{style:'currency',currency:
 
 export function invoicePaper(invoice,{zelleEmail='glimmergroveacademy@gmail.com',schoolPhone='512-200-5002'}={}) {
   const snapshot=invoice.snapshot || {},student=snapshot.student || {},parent=snapshot.parent || {},school=snapshot.school || {}
-  const number=invoice.number || invoice.id,name=student.name || invoice.student || '',grade=student.grade || invoice.studentGrade || ''
+  const number=invoiceNumberLabel(invoice),name=student.name || invoice.student || '',grade=student.grade || invoice.studentGrade || ''
   const visible=invoiceVisibleItems(invoice),lines=visible.length ? visible : [{description:invoice.item || 'Invoice Total',amount:invoice.total || 0}]
   const total=Math.round((invoice.total || 0)*100),paid=Math.round((invoice.paid || 0)*100),subtotal=lines.reduce((sum,line)=>sum+Math.round((line.amount || 0)*100),0)
   const rows=lines.map(line=>`<tr data-invoice-line><td>${escape(invoiceEnglishText(line.description,'Course / Transportation Charge'))}</td><td>${escape(invoiceEnglishText(line.billingPeriod || invoice.periodLabel || 'Full Semester','Full Semester'))}</td><td>${money(Math.round((line.amount || 0)*100))}</td></tr>`).join('')
   const adjustment=total-subtotal
   const meta=[['Invoice #',number],['Date',invoice.issuedOn || 'Not recorded'],['Student Name',name],['Grade',invoiceEnglishGrade(grade)],
     ['Email',parent.email || invoice.parentEmail || 'Not provided'],['Phone',parent.phone || invoice.parentPhone || 'Not provided'],['Due Date',invoice.due || 'Not set']]
+  if(student.studentNumber)meta.splice(3,0,['Student ID',student.studentNumber])
   if(invoice.versionNumber)meta.splice(1,0,['Version',invoice.versionNumber])
   return `<div class="invoice-paper invoice-template"><img class="invoice-watermark" src="/glimmerlogo.png" alt="" aria-hidden="true"><div class="invoice-document-content"><header class="invoice-document-header"><div><h1>${escape(invoiceEnglishText(school.name || 'Glimmer Grove Academy','Glimmer Grove Academy'))}</h1><p class="invoice-school-address">${escape(school.address || invoiceSchoolAddress)}</p></div><div class="invoice-heading"><h2>INVOICE</h2>${snapshot.show_ein && school.ein ? `<p class="invoice-ein">EIN: ${escape(school.ein)}</p>` : ''}<span>${escape(invoiceEnglishStatus(invoice.status))}</span></div></header>
     <dl class="invoice-document-meta">${meta.map(([label,value])=>`<dt>${label}</dt><dd>${escape(value)}</dd>`).join('')}</dl>

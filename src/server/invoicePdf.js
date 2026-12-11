@@ -1,3 +1,4 @@
+import {invoiceNumberLabel} from '../invoiceNumbers.js'
 import PDFDocument from 'pdfkit'
 import path from 'node:path'
 import { invoiceEnglishText,invoiceEnglishGrade,invoiceEnglishStatus,invoiceSchoolAddress,invoiceVisibleItems } from '../invoiceLanguage.js'
@@ -9,7 +10,7 @@ export const invoicePdfVersion='school-watermark-v1'
 // data. No amounts, recipient addresses or HTML are accepted from the browser.
 export async function invoicePdf(invoice) {
   const font=path.join(process.cwd(),'assets/fonts/NotoSansCJKsc-Regular.otf')
-  const doc=new PDFDocument({size:'LETTER',margin:40,font,info:{Title:`Invoice ${invoice.number || invoice.id}`,Author:'Glimmer Grove Academy'}})
+  const doc=new PDFDocument({size:'LETTER',margin:40,font,info:{Title:`Invoice ${invoiceNumberLabel(invoice)}`,Author:'Glimmer Grove Academy'}})
   const chunks=[],result=new Promise((resolve,reject)=>{doc.on('data',chunk=>chunks.push(chunk));doc.on('end',()=>resolve(Buffer.concat(chunks)));doc.on('error',reject)})
   const watermark=()=>{
     const {x,y}=doc
@@ -18,7 +19,7 @@ export async function invoicePdf(invoice) {
   }
   watermark();doc.on('pageAdded',watermark)
   const snapshot=invoice.snapshot || {},student=snapshot.student || {},parent=snapshot.parent || {},school=snapshot.school || {}
-  const number=invoice.number || invoice.id,name=student.name || invoice.student || '',total=invoice.total || 0,paid=invoice.paid || 0
+  const number=invoiceNumberLabel(invoice),name=student.name || invoice.student || '',total=invoice.total || 0,paid=invoice.paid || 0
   const left=40,right=572,width=532,bottom=740,green='#29521d'
   doc.fillColor(green).fontSize(21).text('Glimmer Grove Academy',left,40,{width:390})
   doc.fillColor('#26372b').fontSize(17).text('INVOICE',440,44,{width:132,align:'right'})
@@ -32,7 +33,7 @@ export async function invoicePdf(invoice) {
     const text=String(value || 'Not provided'),height=Math.max(18,doc.heightOfString(text,{width:365})+5)
     room(height);doc.fillColor('#26372b').text(label,left,y,{width:140});doc.text(text,190,y,{width:382,align:'right'});y+=height
   }
-  field('Invoice #',number);if(invoice.versionNumber)field('Version',invoice.versionNumber);field('Date',invoice.issuedOn || 'Not recorded');field('Student Name',name)
+  field('Invoice #',number);if(invoice.versionNumber)field('Version',invoice.versionNumber);field('Date',invoice.issuedOn || 'Not recorded');field('Student Name',name);if(student.studentNumber)field('Student ID',student.studentNumber)
   field('Grade',invoiceEnglishGrade(student.grade || invoice.studentGrade));field('Email',parent.email || invoice.parentEmail)
   field('Phone',parent.phone || invoice.parentPhone);field('Due Date',invoice.due || 'Not set');y+=16
   const columns=[{x:40,width:292},{x:332,width:125},{x:457,width:115}]
