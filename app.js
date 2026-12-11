@@ -18,7 +18,7 @@ import { invoiceSchoolEin,invoiceSchoolAddress,validateInvoiceEnglish,invoiceVis
 import { invoicePaper } from './src/invoiceTemplate.js'
 import { invoiceEmailDraft,invoiceEmailSender } from './src/invoiceEmail.js'
 import { invoiceEditorRows,validateInvoiceRows,invoiceWorkflowStatus,invoiceDeliveryStatus } from './src/invoiceEditing.js'
-import { latestPublishedInvoices,publishedInvoiceModel,snapshotInvoiceDocument,versionMatchesInvoice,invoiceMonth,compareInvoiceTime } from './src/invoiceVersions.js'
+import { latestPublishedInvoices,publishedInvoiceModel,snapshotInvoiceDocument,versionMatchesInvoice,restoreInvoiceVersion,invoiceMonth,compareInvoiceTime } from './src/invoiceVersions.js'
 import { accountRoles } from './src/portalRoles.js'
 import { teacherDisplayName, teacherForCourse, teacherSenderDisplayName } from './src/teacherNames.js'
 import { teacherRosterEnrollments, rosterStudentCount } from './src/teacherRoster.js'
@@ -408,11 +408,21 @@ const applicationAllowsMonthly = (app) => app.courseIds.some((courseId) => cours
 function captureDemoInvoiceVersions() {
   for(const invoice of S.invoices) {
     invoice.items?.forEach(item=>{item.id ||= crypto.randomUUID()})
-    const chosen=S.invoiceVersions.find(v=>v.id===invoice.paymentVersionId)
-    if(chosen && (!chosen.isPublished || !versionMatchesInvoice(chosen,invoice)))invoice.paymentVersionId=null
     const document=snapshotInvoiceDocument(invoice)
     const previous=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id).sort((a,b)=>b.versionNumber-a.versionNumber)[0]
-    if(!previous || JSON.stringify(previous.document)!==JSON.stringify(document)) S.invoiceVersions.unshift({id:crypto.randomUUID(),invoiceId:invoice.id,versionNumber:(previous?.versionNumber || 0)+1,document,total:document.total,status:document.status,isPublished:false,createdAt:new Date().toISOString(),publishedAt:null})
+    const serialized=JSON.stringify(document)
+    if(invoice.versionState===serialized)continue
+    if(previous && JSON.stringify(previous.document)===serialized){invoice.currentVersionId=previous.id;invoice.versionState=serialized;invoice.versionStateRevision=invoice.revision || 1;continue}
+    const old=S.invoiceVersions.find(v=>v.id===invoice.currentVersionId) || previous
+    const edited=!old || (invoice.versionStateRevision ?? old.document?.revision ?? 1)!==(invoice.revision || 1)
+    const version={id:crypto.randomUUID(),invoiceId:invoice.id,versionNumber:(previous?.versionNumber || 0)+1,document,total:document.total,status:document.status,isPublished:false,createdAt:new Date().toISOString(),publishedAt:null,billingMonth:invoiceNumberMonth(invoice) || invoice.billingMonth || invoiceMonth(invoice),isEin:document.snapshot?.show_ein===true}
+    S.invoiceVersions.unshift(version)
+    invoice.currentVersionId=version.id;invoice.versionState=serialized;invoice.versionStateRevision=invoice.revision || 1
+    if(edited && !['draft','void'].includes(invoice.status) && version.billingMonth){
+      if(old && version.isEin){const payment=invoice.paymentVersionId;restoreInvoiceVersion(invoice,old);invoice.paymentVersionId=payment}
+      else {S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && v.id!==version.id).forEach(v=>{v.isPublished=false;v.publishedAt=null});invoice.paymentVersionId=version.id}
+      version.isPublished=true;version.publishedAt=version.firstPublishedAt=new Date().toISOString()
+    }
   }
 }
 function parentInvoiceVersions() {
@@ -425,7 +435,7 @@ function parentInvoiceVersions() {
 }
 function availableInvoices() {
   if(S.role==='parent' && !isProductionConnected)return latestPublishedInvoices(parentInvoiceVersions())
-  for(const invoice of S.invoices) if(S.role==='admin'){invoice.versionNumber=Math.max(1,...S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt).map(v=>v.versionNumber));invoice.billingMonth=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt && v.billingMonth).sort((a,b)=>b.versionNumber-a.versionNumber)[0]?.billingMonth || ''}
+  for(const invoice of S.invoices) if(S.role==='admin'){invoice.versionNumber=S.invoiceVersions.find(v=>v.id===invoice.currentVersionId)?.versionNumber || Math.max(1,...S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt).map(v=>v.versionNumber));invoice.billingMonth=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt && v.billingMonth).sort((a,b)=>b.versionNumber-a.versionNumber)[0]?.billingMonth || ''}
   return [...S.invoices].sort(compareInvoiceTime)
 }
 const invoiceForApplication = (app) => availableInvoices().find((invoice) => invoice.status!=='void' && (invoice.applicationId === app?.id || invoice.applicationIds?.includes(app?.id)))
@@ -1001,6 +1011,7 @@ function mapRemoteInvoice(invoice) {
     issuedOn: invoice.issued_on || invoice.created_at?.slice(0,10) || '',
     revision: invoice.revision || 1,
     paymentVersionId: invoice.payment_version_id || null,
+    currentVersionId: invoice.current_version_id || null,
     emailDraftCreatedAt: invoice.email_draft_created_at || null,
     lastDraftRevision: invoice.last_draft_revision || null,
     termId: invoice.term_id,
@@ -1739,7 +1750,8 @@ function billingPage() {
   const paidTotal = activeInvoices.reduce((sum, invoice) => sum + (invoice.paid || 0), 0)
   const dueTotal = activeInvoices.reduce((sum, invoice) => sum + (invoice.payableVersion===false?0:invoice.liveBalance ?? Math.max(0, (invoice.total || 0) - (invoice.paid || 0))), 0)
   const unpaidCount = activeInvoices.filter((invoice) => invoice.status !== 'paid' && invoice.payableVersion!==false).length
-  const rows = visibleInvoices.map((invoice) => {
+  const transactionInvoices=admin?visibleInvoices.filter(invoice=>invoice.paymentVersionId).map(invoice=>({...invoice,versionNumber:S.invoiceVersions.find(v=>v.id===invoice.paymentVersionId)?.versionNumber || invoice.versionNumber})):visibleInvoices
+  const rows = transactionInvoices.map((invoice) => {
     const paid = invoice.status === 'paid'
     const partial = invoice.status === 'partial' || ((invoice.paid || 0) > 0 && (invoice.paid || 0) < (invoice.total || 0))
     const balance = Math.max(0, (invoice.total || 0) - (invoice.paid || 0))
@@ -1758,7 +1770,7 @@ function billingPage() {
     ${admin ? adminMonthlyTuitionReminder() : ''}
     ${creditAccountPanel()}
     ${admin ? combinedBillingDrafts() : ''}
-    <section class="card table-card"><div class="section-title"><div><h2>${admin ? '最近交易' : '账单历史'}</h2><p>${admin ? visibleInvoices.length+' 条账单' : parentInvoiceVersions().length+' 个公开版本'}</p></div>${admin ? '<button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button>' : ''}</div>${admin ? table(rows, ['账单', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', '']) : `<div class="published-invoice-grid">${versionCards || '<p class="muted">暂无已公开的账单。学校公开后，您可以在这里查看和下载。</p>'}</div>`}</section>`
+    <section class="card table-card"><div class="section-title"><div><h2>${admin ? '最近交易' : '账单历史'}</h2><p>${admin ? transactionInvoices.length+' 条账单' : parentInvoiceVersions().length+' 个公开版本'}</p></div>${admin ? '<button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button>' : ''}</div>${admin ? table(rows, ['账单', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', '']) : `<div class="published-invoice-grid">${versionCards || '<p class="muted">暂无已公开的账单。学校公开后，您可以在这里查看和下载。</p>'}</div>`}</section>`
 }
 
 function adminMonthlyTuitionReminder() {
@@ -2675,13 +2687,13 @@ function termModal(term = {}) {
 function invoiceVersionsModal(invoice) {
   const versions=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt).sort(compareInvoiceTime)
   const latest=Math.max(...versions.map(v=>v.versionNumber))
-  const rows=versions.map(v=>[`V${String(v.versionNumber).padStart(2,'0')}`,
+  const rows=versions.map(v=>[`V${String(v.versionNumber).padStart(2,'0')}${v.isEin || v.document?.snapshot?.show_ein?'-EIN':''}`,
     `<input type="month" aria-label="第 ${v.versionNumber} 版账单月份" data-version-month="${v.id}" value="${escapeHtml(invoiceNumberMonth(invoice) || invoiceMonth(v) || invoiceMonth(invoice))}" ${invoiceNumberMonth(invoice) || v.firstPublishedAt || v.isPublished ? 'disabled' : ''}>${v.isCamp ? '<span class="tiny">Camp 账单</span>' : ''}`,
     escapeHtml(formatStudentStampTime(v.createdAt)),usd(v.total || 0),escapeHtml(statusLabel(v.status)),
-    `<label class="checkbox-label"><input type="checkbox" data-version-visibility="${v.id}" ${v.isPublished?'checked':''}> ${v.isPublished?'已公开':'未公开'}</label>`,
-    `<label class="checkbox-label"><input type="radio" name="invoice-payment-version" data-version-payment="${v.id}" ${invoice.paymentVersionId===v.id?'checked':''} ${!v.isPublished || (v.documentRevision || v.document?.revision) && (v.documentRevision || v.document?.revision)!==(invoice.revision || 1)?'disabled':''}> 用于付款</label>`,
-    `<div class="admin-actions"><button class="button secondary compact-action" data-version-view="${v.id}">查看</button><button class="button secondary compact-action" data-version-download="${v.id}">下载 PDF</button>${!v.isPublished && v.versionNumber<latest ? `<button class="button rust compact-action" data-version-delete="${v.id}">删除无效版本</button>` : ''}</div>`])
-  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal invoice-version-modal"><div class="modal-head"><h2>家长端账单版本 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>请选择账单月份后勾选公开。同一账单可同时公开多个版本，家长可分别查看和下载；多个版本共用收款记录，不会重复开账。请另行单选“用于付款”；不会自动采用最新版。修改收费内容后需重新指定。除营队外，同一学生同月的另一份账单仍需先取消公开。</p><p class="tiny">公开过的版本月份固定。已被新版替代且未公开的无效版本可彻底删除，对应修改和公开历史一并删除，无法恢复。实际收款、公开课程内容、单价及选课记录不受影响。取消公开不能撤回已下载或收到的文件，邮件草稿另行控制。</p>${table(rows,['版本','账单月份','生成时间','金额','付款状态','家长端可见','付款版本','操作'])}${invoice.paymentVersionId?`<button class="button secondary" type="button" data-payment-version-pause="${invoice.paymentVersionId}">暂停付款入口</button>`:'<p class="tiny">尚未指定付款版本，家长暂不能付款。</p>'}<p id="version-action-error" role="alert"></p></div></div></div>`
+    `<label class="checkbox-label"><input type="checkbox" data-version-visibility="${v.id}" ${v.isPublished?'checked':''}> 公开</label>`,
+    `<label class="checkbox-label"><input type="radio" name="invoice-payment-version" data-version-payment="${v.id}" ${invoice.paymentVersionId===v.id?'checked':''} ${!v.isPublished?'disabled':''}> 用于付款</label>`,
+    `<div class="admin-actions"><button class="button secondary compact-action" data-version-view="${v.id}">查看</button><button class="button secondary compact-action" data-version-download="${v.id}">下载 PDF</button>${!v.isPublished && v.id!==invoice.currentVersionId && v.id!==invoice.paymentVersionId && v.versionNumber<latest ? `<button class="button rust compact-action" data-version-delete="${v.id}">删除无效版本</button>` : ''}</div>`])
+  return `<div class="modal-layer" id="modal"><div class="modal invoice-modal invoice-version-modal"><div class="modal-head"><h2>家长端账单版本 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>请选择账单月份后勾选公开。同一账单可同时公开多个版本，家长可分别查看和下载；多个版本共用收款记录，不会重复开账。首份账单默认公开并用于付款。普通修改版自动公开并用于付款，同时取消旧版公开；带 EIN 的修改版默认公开但不用于付款，原账单状态保持不变。可以手动公开或隐藏版本，并指定任意已公开版本用于付款；切换时实际收费内容同步采用所选版本，已有收款保留。除营队外，同一学生同月的另一份账单仍需先取消公开。</p><p class="tiny">公开过的版本月份固定。已被新版替代且未公开的无效版本可彻底删除，对应修改和公开历史一并删除，无法恢复。实际收款、公开课程内容、单价及选课记录不受影响。取消公开不能撤回已下载或收到的文件，邮件草稿另行控制。</p>${table(rows,['版本','账单月份','生成时间','金额','付款状态','家长端可见','付款版本','操作'])}${invoice.paymentVersionId?`<button class="button secondary" type="button" data-payment-version-pause="${invoice.paymentVersionId}">暂停付款入口</button>`:'<p class="tiny">尚未指定付款版本，家长暂不能付款。</p>'}<p id="version-action-error" role="alert"></p></div></div></div>`
 }
 
 function bindInvoiceVersions() {
@@ -2695,7 +2707,8 @@ function bindInvoiceVersions() {
       try {
         if(isProductionConnected){await setInvoicePaymentVersion(versionId,enabled);await refreshRemoteData()}
         else {
-          if(enabled && (!version.isPublished || !versionMatchesInvoice(version,invoice)))throw new Error('此版本与当前保存的收费内容不一致；请先编辑保存所需金额，再指定新版本用于付款')
+          if(enabled && !version.isPublished)throw new Error('请先公开有效的账单版本，再设为付款版本')
+          if(enabled)restoreInvoiceVersion(invoice,version)
           invoice.paymentVersionId=enabled?versionId:null
         }
         render();$('#modal').outerHTML=invoiceVersionsModal(S.invoices.find(i=>i.id===invoice.id));modalBind();toast(enabled?'付款版本已指定':'付款入口已暂停')
@@ -2779,7 +2792,7 @@ function bindInvoiceVersions() {
         if(!isProductionConnected) {toast('演示模式可查看版本后使用“打印 / 保存 PDF”');return}
         const blob=await downloadInvoiceVersionPdf(button.dataset.versionDownload),url=URL.createObjectURL(blob),link=document.createElement('a')
         const version=S.invoiceVersions.find(item=>item.id===button.dataset.versionDownload),invoice=S.invoices.find(item=>item.id===version?.invoiceId)
-        link.href=url;link.download=`Invoice-${version?.document?.number || invoiceDisplayNumber(invoice) || button.dataset.versionDownload}-v${version?.versionNumber || ''}.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
+        link.href=url;link.download=`Invoice-${invoiceDisplayNumber({...invoice,...version?.document,versionNumber:version?.versionNumber,isEin:version?.isEin})}.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
       }catch(error){toast(error.message)}finally{button.disabled=false}
     }
   })
@@ -2796,11 +2809,11 @@ function invoiceModal(invoice) {
     : ''
   let emailAction='',emailHint=''
   const versionActions=`${S.role==='admin' ? `<button class="button secondary" data-invoice-versions="${invoice.id}">家长端版本</button>` : ''}${invoice.versionId ? `<button class="button secondary" data-version-download="${invoice.versionId}">下载此版本 PDF</button>` : ''}`
-  if(S.role==='admin' && !invoice.versionId && !['draft','void'].includes(invoice.status)) {
+  if(S.role==='admin' && !['draft','void'].includes(invoice.status)) {
     try {
       const draft=invoiceEmailDraft(invoice)
-      emailAction=`<button class="button secondary" data-invoice-email="${invoice.id}" disabled>${invoice.emailDraftCreatedAt ? '重新生成邮件草稿（附 PDF）' : '生成邮件草稿（附 PDF）'}</button>`
-      emailHint=`<div class="no-print invoice-email-hint"><p class="tiny">发件人：${invoiceEmailSender}<br>收件人：${escapeHtml(draft.to)}。只创建草稿，请到 Gmail 检查后发送。</p><p class="tiny" data-gmail-status role="status">正在检查 Gmail 连接…</p><div class="admin-actions"><button class="button secondary compact-action" data-gmail-connect hidden>连接学校 Gmail</button><button class="button secondary compact-action" data-gmail-refresh hidden>检查连接</button>${isProductionConnected ? `<button class="button secondary compact-action" data-invoice-pdf="${invoice.id}">下载 PDF</button>` : ''}</div><a data-gmail-result target="_blank" rel="noopener noreferrer" hidden>打开学校 Gmail 草稿箱</a></div>`
+      emailAction=`<button class="button secondary" data-invoice-email="${invoice.id}" data-email-version="${invoice.versionId || invoice.currentVersionId || ''}" disabled>${invoice.emailDraftCreatedAt ? '重新生成邮件草稿（附 PDF）' : '生成邮件草稿（附 PDF）'}</button>`
+      emailHint=`<div class="no-print invoice-email-hint"><p class="tiny">发件人：${invoiceEmailSender}<br>收件人：${escapeHtml(draft.to)}。只创建草稿，请到 Gmail 检查后发送。</p><p class="tiny" data-gmail-status role="status">正在检查 Gmail 连接…</p><div class="admin-actions"><button class="button secondary compact-action" data-gmail-connect hidden>连接学校 Gmail</button><button class="button secondary compact-action" data-gmail-refresh hidden>检查连接</button>${isProductionConnected && !invoice.versionId ? `<button class="button secondary compact-action" data-invoice-pdf="${invoice.id}">下载 PDF</button>` : ''}</div><a data-gmail-result target="_blank" rel="noopener noreferrer" hidden>打开学校 Gmail 草稿箱</a></div>`
     } catch(error){emailHint=`<p class="tiny no-print invoice-email-hint">${escapeHtml(error.message)}</p>`}
   }
   return `<div class="modal-layer" id="modal"><div class="modal invoice-modal"><div class="modal-head no-print"><h2>账单 ${escapeHtml(invoiceDisplayNumber(invoice))}</h2><button class="icon-button" data-close>×</button></div>${invoice.versionId ? `<p class="tiny no-print invoice-version-caption">第 ${invoice.versionNumber} 版 · ${escapeHtml(formatStudentStampTime(invoice.versionCreatedAt))} · 此版本内容已固定</p>` : ''}${invoicePaper(invoice,{zelleEmail:config.zelleRecipientEmail,schoolPhone:config.schoolPhone})}<div class="invoice-payment-actions no-print">${locked ? '<p class="tiny">此账单仅供查看历史记录。</p>' : paymentPanel(invoice.total,invoice.id)}</div><div class="modal-actions no-print"><button class="button secondary" data-close>关闭</button>${editAction}${confirmAction}${emailAction}${versionActions}<button class="button primary" onclick="print()">打印 / 保存 PDF</button></div>${emailHint}</div></div>`
@@ -2841,10 +2854,10 @@ function bindInvoiceEmail() {
     draftButton.disabled=true;status.textContent='正在生成 PDF 并创建 Gmail 草稿…'
     try {
       const invoice=availableInvoices().find(item=>item.id===draftButton.dataset.invoiceEmail)
-      const requestKey=`glimmer-invoice-draft:${invoice.id}:${invoice.revision || 1}`
+      const requestKey=`glimmer-invoice-draft:${invoice.id}:${draftButton.dataset.emailVersion || invoice.revision || 1}`
       let requestId=sessionStorage.getItem(requestKey)
       if(!requestId){requestId=crypto.randomUUID();sessionStorage.setItem(requestKey,requestId)}
-      const result=await createInvoiceEmailDraft(draftButton.dataset.invoiceEmail,requestId)
+      const result=await createInvoiceEmailDraft(draftButton.dataset.invoiceEmail,requestId,draftButton.dataset.emailVersion || null)
       sessionStorage.removeItem(requestKey)
       invoice.emailDraftCreatedAt ||= new Date().toISOString();invoice.lastDraftRevision=result.revision || invoice.revision || 1
       draftButton.textContent='重新生成邮件草稿（附 PDF）'
@@ -2892,7 +2905,7 @@ function invoiceEditorMarkup(ctx) {
     ${removed.length ? `<details class="invoice-removed-items"><summary>已移除项目（${removed.length}）</summary>${removed.map(row=>`<div><span>${escapeHtml(row.description)}</span><button class="button secondary compact-action" type="button" data-edit-restore="${row.id}">恢复</button></div>`).join('')}</details>` : ''}
     ${ctx.creditCents ? `<p class="tiny">已使用账户抵扣：${usd(ctx.creditCents/100)}，保存时继续保留。</p>` : ''}<div class="combined-invoice-total"><span>合计</span><strong data-invoice-edit-total>${usd(total/100)}</strong></div>
     <div class="form-grid"><label>付款截止日期<input class="field-input" type="date" id="invoice-edit-due" value="${escapeHtml(ctx.due)}"></label><label>账单备注（英文）<input class="field-input" id="invoice-edit-notes" maxlength="2000" value="${escapeHtml(ctx.notes)}"></label></div>
-    <label class="checkbox-label"><input type="checkbox" id="invoice-edit-ein" ${ctx.showEin?'checked':''}> 显示 EIN</label><p class="tiny">保存后可重新生成 Gmail 草稿。已收款记录保留；新总额不能低于已收款金额。</p>
+    <label class="checkbox-label"><input type="checkbox" id="invoice-edit-ein" ${ctx.showEin?'checked':''}> 显示 EIN</label><p class="tiny">普通修改版会自动公开并用于付款，旧版取消公开。勾选 EIN 会生成独立公开参考版，保留原付款设置。已收款保留；新总额不能低于已收款金额。</p>
     <p id="invoice-edit-error" role="alert">${escapeHtml(ctx.error)}</p><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存账单明细</button></div></form></div></div>`
 }
 
@@ -4406,8 +4419,8 @@ async function handleInvoiceEditSubmit(event) {
     }
     $('#modal')?.remove();render()
     const updated=availableInvoices().find(item=>item.id===ctx.invoiceId)
-    if(updated){document.body.insertAdjacentHTML('beforeend',invoiceModal(updated));modalBind()}
-    toast('账单明细已更新，可重新生成邮件草稿')
+    if(updated){document.body.insertAdjacentHTML('beforeend',invoiceVersionsModal(updated));modalBind()}
+    toast(ctx.showEin?'EIN 参考版已公开，原账单付款设置保留':'新版本已公开并用于付款，旧版已取消公开')
   } catch(error){if($('#invoice-edit-error'))$('#invoice-edit-error').textContent=error.message;else toast(error.message || '账单更新失败')}
   finally {ctx.saving=false;if(submit?.isConnected)submit.disabled=false}
 }

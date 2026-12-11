@@ -5,8 +5,9 @@ export function studentMonthInvoiceNumber(studentNumber,month,campSequence=null)
 }
 export function invoiceNumberLabel(invoice={}) {
   const base=invoice?.number || invoice?.id || ''
-  return /^GGA-\d{6,}-\d{6}(?:-C\d+)?$/.test(base)
+  const label=/^GGA-\d{6,}-\d{6}(?:-C\d+)?$/.test(base)
     ?base+'-V'+String(Number.isInteger(invoice.versionNumber) && invoice.versionNumber>0?invoice.versionNumber:1).padStart(2,'0'):base
+  return (invoice.isEin || invoice.snapshot?.show_ein) && !label.endsWith('-EIN')?label+'-EIN':label
 }
 
 export function invoiceNumberMonth(invoice={}) {

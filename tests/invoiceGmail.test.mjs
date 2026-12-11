@@ -38,6 +38,23 @@ test('Google offline authorization binds a short lived PKCE flow to an encrypted
   assert.equal(decryptGmailSecret(token,config.clientSecret),'fake-refresh-token')
   assert.throws(()=>decryptGmailSecret(token,'different-secret'));assert.throws(()=>decryptGmailSecret(token,config.clientSecret,'oauth-state'))
 })
+
+test('Mail/PDF lookup uses the requested frozen version scoped to its invoice, otherwise the current document',async()=>{
+ const invoiceId='00000000-0000-0000-0000-000000000001',oldId='00000000-0000-0000-0000-000000000002',einId='00000000-0000-0000-0000-000000000003'
+ const calls=[]
+ const db={from(table){
+   const filters={}
+   const q={select(){return q},eq(k,v){filters[k]=v;return q},is(k,v){filters[k]=v;return q},order(){return q},limit(){return q},async maybeSingle(){
+     calls.push({table,filters})
+     return {data:table==='invoices'?{current_version_id:oldId}:filters.invoice_id===invoiceId&&[oldId,einId].includes(filters.id)?{document:{...invoice,total:filters.id===einId?500:260},version_number:filters.id===einId?2:1}:null}
+   }}
+   return q
+ }}
+ assert.equal((await loadEmailInvoice(db,invoiceId)).total,260)
+ assert.equal((await loadEmailInvoice(db,invoiceId,einId)).total,500)
+ assert.equal(calls.at(-1).filters.invoice_id,invoiceId)
+ await assert.rejects(loadEmailInvoice(db,invoiceId,'00000000-0000-0000-0000-000000000004'),/找不到/)
+})
 test('Gmail creates an unsent PDF draft using saved billing details and reuses it on repeated clicks',async()=>{
   const db=fakeDb(),requests=[],pdf=Buffer.from('%PDF-1.7\nFAKE TEST PDF'),pdfs=[]
   const options={db,user:{id:'admin'},invoice,config,accessToken:'fake-access-token',pdfRenderer:async bill=>{pdfs.push(bill);return pdf},fetcher:async(url,request)=>{

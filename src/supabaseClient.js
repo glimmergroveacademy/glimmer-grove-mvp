@@ -54,7 +54,7 @@ export async function loadPortalData({ role, userId } = {}) {
     data.invoiceVersions=(versions || []).map(mapInvoiceVersion)
     data.invoices=latestPublishedInvoices(data.invoiceVersions).map(document=>({id:document.id,parent_id:document.parentId,student_id:document.studentId,version_document:document}))
   } else if(role==='admin') {
-    const {data:versions,error}=await supabase.from('invoice_versions').select('id,invoice_id,version_number,is_published,published_at,created_at,total_cents,payment_status,billing_month,is_camp,first_published_at,deleted_at,documentRevision:document->>revision').is('deleted_at',null).order('billing_month',{ascending:false,nullsFirst:false}).order('created_at',{ascending:false})
+    const {data:versions,error}=await supabase.from('invoice_versions').select('id,invoice_id,version_number,is_published,published_at,created_at,total_cents,payment_status,billing_month,is_camp,first_published_at,deleted_at,documentRevision:document->>revision,isEin:document->snapshot->>show_ein').is('deleted_at',null).order('billing_month',{ascending:false,nullsFirst:false}).order('created_at',{ascending:false})
     if(error) throw new Error('暂时无法读取账单版本，请刷新重试')
     data.invoiceVersions=(versions || []).map(mapInvoiceVersion)
   }
@@ -524,7 +524,7 @@ async function invoiceEmailRequest(path='/api/invoice-email',payload) {
 }
 export const invoiceGmailStatus=async()=>(await invoiceEmailRequest()).json()
 export const connectInvoiceGmail=async()=>(await invoiceEmailRequest('/api/invoice-email/gmail/start',{})).json()
-export const createInvoiceEmailDraft=async(invoiceId,requestId)=>(await invoiceEmailRequest('/api/invoice-email',{action:'draft',invoiceId,requestId})).json()
+export const createInvoiceEmailDraft=async(invoiceId,requestId,versionId=null)=>(await invoiceEmailRequest('/api/invoice-email',{action:'draft',invoiceId,requestId,versionId})).json()
 export async function downloadInvoicePdf(invoiceId) {
   const response=await invoiceEmailRequest('/api/invoice-email',{action:'pdf',invoiceId})
   return response.blob()

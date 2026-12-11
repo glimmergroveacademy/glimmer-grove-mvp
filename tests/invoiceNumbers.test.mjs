@@ -9,6 +9,7 @@ test('Student-month numbers use the chosen month; versions and Camp identifiers 
  assert.equal(invoiceNumberLabel({number:'GGA-000001-202701'}),'GGA-000001-202701-V01')
  assert.equal(studentMonthInvoiceNumber('GGA-000001','2027-01',2),'GGA-000001-202701-C02')
  assert.equal(invoiceNumberLabel({number:'GGA-000001-202701',versionNumber:2}),'GGA-000001-202701-V02')
+ assert.equal(invoiceNumberLabel({number:'GGA-000001-202701',versionNumber:2,snapshot:{show_ein:true}}),'GGA-000001-202701-V02-EIN')
  assert.equal(invoiceNumberLabel({number:'GGA-000001-202701-C02',versionNumber:12}),'GGA-000001-202701-C02-V12')
  assert.equal(invoiceNumberLabel({number:'2026F0007',versionNumber:2}),'2026F0007','existing document identifiers stay unchanged')
  assert.equal(invoiceNumberMonth({number:'GGA-000001-202701-C02'}),'2027-01')

@@ -3,6 +3,7 @@ import { randomBytes,createCipheriv,createDecipheriv,hkdfSync,createHash,timingS
 import { billingClients,authenticatedUser } from './billing.js'
 import { invoiceEmailDraft,invoiceEmailSender } from '../invoiceEmail.js'
 import { invoicePdf,invoicePdfVersion } from './invoicePdf.js'
+import { invoiceNumberLabel } from '../invoiceNumbers.js'
 
 export const gmailCookie='gg_gmail_oauth'
 export const gmailDraftsUrl=`https://mail.google.com/mail/?authuser=${encodeURIComponent(invoiceEmailSender)}#drafts`
@@ -85,9 +86,13 @@ export function invoiceMime({draft,pdf,filename,messageId}) {
   const safeName=filename.replace(/[^a-zA-Z0-9_.-]/g,'_')
   return [`From: Glimmer Grove Academy <${invoiceEmailSender}>`,`To: ${draft.to}`,`Subject: ${subject}`,`Message-ID: <${messageId}>`,'MIME-Version: 1.0',`Content-Type: multipart/mixed; boundary="${boundary}"`,'',`--${boundary}`,'Content-Type: text/plain; charset=UTF-8','Content-Transfer-Encoding: base64','',base64(draft.body),'',`--${boundary}`,'Content-Type: application/pdf',`Content-Disposition: attachment; filename="${safeName}"`,'Content-Transfer-Encoding: base64','',base64(pdf),'',`--${boundary}--`,''].join('\r\n')
 }
-export async function loadEmailInvoice(db,invoiceId) {
+export async function loadEmailInvoice(db,invoiceId,versionId=null) {
   if(typeof invoiceId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invoiceId)) throw mailError('账单编号无效')
-  const {data,error}=await db.from('invoice_versions').select('document,version_number,created_at').eq('invoice_id',invoiceId).order('version_number',{ascending:false}).limit(1).maybeSingle()
+  if(versionId!==null && (typeof versionId!=='string' || !/^[0-9a-f-]{36}$/i.test(versionId)))throw mailError('账单版本编号无效')
+  if(!versionId){const {data,error}=await db.from('invoices').select('current_version_id').eq('id',invoiceId).maybeSingle();if(error)throw mailError('暂时无法读取账单，请重试',503);versionId=data?.current_version_id || null}
+  let query=db.from('invoice_versions').select('document,version_number,created_at').eq('invoice_id',invoiceId).is('deleted_at',null)
+  if(versionId)query=query.eq('id',versionId)
+  const {data,error}=await query.order('version_number',{ascending:false}).limit(1).maybeSingle()
   if(error) throw mailError('暂时无法读取账单，请重试',503)
   if(!data) throw mailError('找不到这张账单',404)
   if(['draft','void'].includes(data.document.status)) throw mailError('请先生成有效账单，再起草邮件')
@@ -132,7 +137,7 @@ export async function createInvoiceGmailDraft({db,user,invoice,config,fetcher=fe
   // Finish PDF generation before reserving or calling Google. Local rendering
   // failures therefore leave no stuck reservation and no external draft.
   const pdf=await pdfRenderer(invoice)
-  const raw=Buffer.from(invoiceMime({draft,pdf,filename:`Invoice-${invoice.number || invoice.id}${invoice.versionNumber?'-v'+invoice.versionNumber:''}.pdf`,messageId})).toString('base64url')
+  const raw=Buffer.from(invoiceMime({draft,pdf,filename:`Invoice-${invoiceNumberLabel(invoice)}.pdf`,messageId})).toString('base64url')
   const {error:claimError}=await db.from('invoice_gmail_drafts').insert({...key,message_id:messageId,status:'creating',created_by:user.id,invoice_revision:invoice.revision || 1})
   if(claimError) {
     if(claimError.code==='23505') throw mailError('这张账单的草稿正在生成，请稍后重试',409)

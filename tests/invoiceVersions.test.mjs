@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { latestPublishedInvoices,snapshotInvoiceDocument,versionMatchesInvoice,compareInvoiceTime,mapInvoiceVersion } from '../src/invoiceVersions.js'
+import { latestPublishedInvoices,snapshotInvoiceDocument,versionMatchesInvoice,restoreInvoiceVersion,compareInvoiceTime,mapInvoiceVersion } from '../src/invoiceVersions.js'
 
 test('Parent defaults select only the latest published document and never a hidden current edit',()=>{
   const versions=[{id:'v1',invoiceId:'invoice',versionNumber:1,isPublished:true,document:{id:'invoice',total:100},payable:false},
@@ -27,5 +27,18 @@ test('Saved document snapshots do not change with later invoice edits or expose 
   assert.equal('checkoutSession' in document,false);assert.equal('editHistory' in document,false)
   invoice.items[0].description='Private new title';assert.equal(document.items[0].description,'Math')
   assert.equal(versionMatchesInvoice(version,{...document,paid:100,status:'paid'}),true,'payment alone does not change published commercial terms')
-  assert.equal(versionMatchesInvoice(version,{...document,revision:2}),false,'an unpublished edit cannot collect money through a previous version')
+  assert.equal(versionMatchesInvoice(version,{...document,revision:2}),true,'revision counters alone do not block a deliberately restored payment document')
+  assert.equal(versionMatchesInvoice(version,{...document,total:120}),false,'a different charge still needs explicit restoration')
+})
+
+test('Selecting an old or EIN document restores its amount without replacing receipts or catalog state',()=>{
+ const invoice={id:'i',total:120,paid:40,credit:0,status:'partial',revision:5,paymentVersionId:'new',items:[{id:'x',description:'New tuition',amount:120}],snapshot:{show_ein:false},method:'quickpay'}
+ const version={id:'old',document:snapshotInvoiceDocument({...invoice,total:100,paid:0,status:'unpaid',revision:1,items:[{id:'x',description:'Old tuition',amount:100}],snapshot:{show_ein:true}})}
+ const frozen=JSON.stringify(version)
+ restoreInvoiceVersion(invoice,version)
+ assert.equal(invoice.total,100);assert.equal(invoice.paid,40);assert.equal(invoice.status,'partial');assert.equal(invoice.revision,6);assert.equal(invoice.currentVersionId,'old');assert.equal(invoice.method,'quickpay')
+ assert.equal(versionMatchesInvoice(version,invoice),true);assert.equal(JSON.stringify(version),frozen)
+ assert.throws(()=>restoreInvoiceVersion({...invoice,paid:101},version),/低于已收款/)
+ assert.throws(()=>restoreInvoiceVersion({...invoice,credit:1},version),/抵扣金额/)
+ assert.throws(()=>restoreInvoiceVersion({...invoice,stripeCheckoutSessionId:'open'},version),/银行卡结账/)
 })
