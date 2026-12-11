@@ -434,7 +434,10 @@ const invoicePaidForApplication = (app) => {
   const invoice = invoiceForApplication(app)
   return Boolean(invoice && (invoice.liveBalance===0 || invoice.status === 'paid' || (invoice.paid || 0) >= (invoice.total || 0)))
 }
-const invoicePeriodLabel = (invoice) => invoice?.billingMonth ? invoiceMonth(invoice)+' 月账单' : invoice?.periodLabel || invoice?.snapshot?.term?.name || (invoice?.item?.includes('First month') ? '首月混合账单' : invoice?.item?.includes('Full semester') ? '整学期账单' : '账单')
+const invoicePeriodLabel = (invoice) => {
+  const month=invoiceNumberMonth(invoice || {}) || (invoice?.billingMonth?invoiceMonth(invoice):/^\d{4}-(0[1-9]|1[0-2])$/.test(invoice?.periodKey || '')?invoice.periodKey:'')
+  return month?month+' 月账单':invoice?.periodLabel || invoice?.snapshot?.term?.name || (invoice?.item?.includes('First month')?'首月混合账单':invoice?.item?.includes('Full semester')?'整学期账单':'账单')
+}
 const invoiceLineItems = (invoice) => invoiceVisibleItems(invoice || {}).length ? invoiceVisibleItems(invoice) : [{ description: invoice?.item || '账单总额', amount: invoice?.total || 0 }]
 const transportInvoiceForRequest = (request) => {
   if (!request) return null
@@ -2214,10 +2217,18 @@ function adminChildDetailPanel(group) {
       </div>
       ${adminStudentStampPanel(group.studentId)}
       <div class="admin-child-billing">
-        <div><strong>账单</strong><span>${invoices.length ? invoices.map((invoice) => `${invoice.id} · ${invoicePeriodLabel(invoice)} · ${usd(invoice.total || 0)} · ${invoiceWorkflowStatus(invoice)}`).join('<br>') : '暂无账单'}</span></div>
+        <div class="admin-child-invoice-list"><strong>账单</strong>${invoices.length?invoices.map(adminChildInvoiceEntry).join(''):'<span>暂无账单</span>'}</div>
         <div class="admin-actions">${draftInvoices.map((invoiceGroup) => `<button class="button primary compact-action" data-combined-invoice="${invoiceGroup.key}">预览合并账单</button>`).join('')}</div>
       </div>
     </article>`
+}
+
+function adminChildInvoiceEntry(invoice) {
+  const versions=S.invoiceVersions.filter(version=>version.invoiceId===invoice.id && !version.deletedAt)
+  const published=versions.filter(version=>version.isPublished).length
+  const payment=versions.find(version=>version.id===invoice.paymentVersionId)
+  const term=S.terms.find(term=>term.id===invoice.termId)
+  return `<article class="admin-child-invoice-entry" data-student-invoice="${escapeHtml(invoice.id)}"><div class="admin-child-invoice-description"><b>${escapeHtml(invoiceDisplayNumber(invoice))}</b><span>${escapeHtml(invoicePeriodLabel(invoice))}${term?' · '+escapeHtml(termDisplayName(term)):''} · ${usd(invoice.total || 0)} · ${escapeHtml(invoiceWorkflowStatus(invoice))}</span><span>${versions.length} 个版本 · ${published} 个家长可见 · ${payment?'付款版本 V'+String(payment.versionNumber).padStart(2,'0'):'尚未指定付款版本'}</span></div><div class="admin-actions"><button class="button secondary compact-action" data-invoice="${escapeHtml(invoice.id)}">查看账单</button>${invoice.status!=='void'?`<button class="button secondary compact-action" data-invoice-edit="${escapeHtml(invoice.id)}">编辑并生成新版本</button>`:''}<button class="button primary compact-action" data-invoice-versions="${escapeHtml(invoice.id)}">版本／公开／付款</button></div></article>`
 }
 
 function adminChildCourseItem(app) {
@@ -2664,7 +2675,7 @@ function termModal(term = {}) {
 function invoiceVersionsModal(invoice) {
   const versions=S.invoiceVersions.filter(v=>v.invoiceId===invoice.id && !v.deletedAt).sort(compareInvoiceTime)
   const latest=Math.max(...versions.map(v=>v.versionNumber))
-  const rows=versions.map(v=>[`第 ${v.versionNumber} 版`,
+  const rows=versions.map(v=>[`V${String(v.versionNumber).padStart(2,'0')}`,
     `<input type="month" aria-label="第 ${v.versionNumber} 版账单月份" data-version-month="${v.id}" value="${escapeHtml(invoiceNumberMonth(invoice) || invoiceMonth(v) || invoiceMonth(invoice))}" ${invoiceNumberMonth(invoice) || v.firstPublishedAt || v.isPublished ? 'disabled' : ''}>${v.isCamp ? '<span class="tiny">Camp 账单</span>' : ''}`,
     escapeHtml(formatStudentStampTime(v.createdAt)),usd(v.total || 0),escapeHtml(statusLabel(v.status)),
     `<label class="checkbox-label"><input type="checkbox" data-version-visibility="${v.id}" ${v.isPublished?'checked':''}> ${v.isPublished?'已公开':'未公开'}</label>`,
