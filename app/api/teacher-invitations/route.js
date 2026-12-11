@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { sendTeacherInvitation } from '../../../src/server/teacherInvitations.js'
 
 export async function POST(request) {
-  const qaBlocked=qaExternalActionResponse(process.env);if(qaBlocked)return qaBlocked
+  const qaBlocked=qaExternalActionResponse(process.env,'teacher-invitation');if(qaBlocked)return qaBlocked
   try {
     const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1]
     if (!token) return Response.json({ error: '请先登录管理员账号' }, { status: 401 })

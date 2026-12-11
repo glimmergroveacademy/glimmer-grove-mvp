@@ -1348,7 +1348,7 @@ function parentProfilePage() {
     ${S.parentSharingAccounts.length ? `<h3>共享家长</h3><ul>${S.parentSharingAccounts.map(account => {
       const ids = [...(account.student_ids || []), ...(account.received_student_ids || [])]
       const children = S.students.filter(child => ids.includes(child.id)).map(child => escapeHtml(child.name)).join('、')
-      return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除共享家长</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
+      return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子；保存后立即生效，无需对方确认。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除共享家长</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
     }).join('')}</ul>` : ''}</section>
     <section class="card parent-profile-card"><h2>紧急联系人</h2><p class="muted">家庭默认联系人选填，最多三位。可以随时添加或删除；学生档案仍须至少一位联系人，保存的学生资料不会随家庭默认变动。</p><form class="auth-form" id="parent-emergency-form">${emergencyContactEditor('parent-emergency',profile.emergency_contacts || [])}<button class="button primary" type="submit">保存紧急联系人</button></form></section>${firstVisit ? `<section class="card parent-profile-card"><button class="button primary" type="button" id="parent-profile-reviewed" ${needsCompletion?'disabled':''}>我已浏览，继续使用</button></section>` : ''}`
 }
@@ -2003,7 +2003,7 @@ function adminPage() {
 }
 
 function registrationSettingsPanel() {
-  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?`<p class="tiny">${S.qaRegistrationReady?'QA 验证邮件已就绪；仅测试名单内的邮箱可以注册。':'QA 验证邮件尚未就绪，注册页可预览，暂不能发送验证邮件。'}Google 登录仍未在 QA 开放。</p>`:''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
+  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?`<p class="tiny">${S.qaRegistrationReady?'QA 验证邮件已就绪；普通注册限测试名单邮箱，有效邀请可直接接受。':'QA 验证邮件尚未就绪，注册页可预览，暂不能发送验证邮件。'}Google 登录仍未在 QA 开放。</p>`:''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
 }
 
 function applicationsPage() {
@@ -4072,7 +4072,7 @@ async function handleHomeworkDownload(id, button) {
 }
 
 function removeSharedParentModal(email) {
-  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>移除共享家长</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>确定移除 <strong>${escapeHtml(email)}</strong> 吗？</p><p>该家长将无法查看、缴费或修改您分享的所有孩子资料、报名和账单，尚未接受的旧邀请也会失效。</p><p><strong>孩子资料、历史报名和账单都会保留，不会删除。</strong></p><p class="muted">以后如需再次共享，请重新发送邀请，并由对方接受。</p></div><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button danger" type="button" id="parent-remove-confirm" data-email="${escapeHtml(email)}">确认移除</button></div></div></div>`
+  return `<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><h2>移除共享家长</h2><button class="icon-button" data-close>×</button></div><div class="modal-content"><p>确定移除 <strong>${escapeHtml(email)}</strong> 吗？</p><p>该家长将无法查看、缴费或修改您分享的所有孩子资料、报名和账单，尚未接受的旧邀请也会失效。</p><p><strong>孩子资料、历史报名和账单都会保留，不会删除。</strong></p><p class="muted">移除后立即生效，无需对方确认。以后如需再次共享，请重新发送邀请，并由对方接受。</p></div><div class="modal-actions"><button class="button secondary" type="button" data-close>取消</button><button class="button danger" type="button" id="parent-remove-confirm" data-email="${escapeHtml(email)}">确认移除</button></div></div></div>`
 }
 
 async function handleRemoveSharedParent(event) {
@@ -4089,7 +4089,7 @@ async function handleRemoveSharedParent(event) {
       S.parentInvitations = S.parentInvitations.filter(invitation => invitation.recipient_email !== email)
     }
     $('#modal')?.remove()
-    render(); toast('共享家长已移除，孩子资料、历史报名和账单均已保留')
+    render(); toast('共享访问已立即取消，无需对方确认；学生资料、历史报名和账单均已保留')
   } catch (error) { toast(error.message || '移除失败，请稍后重试'); button.disabled = false }
 }
 
@@ -4106,7 +4106,7 @@ async function handleParentPermissionSubmit(event) {
       if (error) throw error
       await refreshRemoteData()
     } else S.parentSharingAccounts.find(account => account.email === email).permission = permission
-    render(); toast('该家长对全部共享孩子的权限已更新')
+    render(); toast('共享权限已立即更新，无需对方确认')
   } catch (error) { toast(error.message || '权限更新失败'); submit.disabled = false }
 }
 

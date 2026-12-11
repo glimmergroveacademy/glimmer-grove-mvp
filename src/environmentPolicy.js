@@ -20,6 +20,11 @@ export function assertEnvironmentIsolation(env={}) {
     catch {throw Error('QA service key does not belong to the QA database')}
   }
 }
-export function qaExternalActionResponse(env={}) {
-  return isQaEnvironment(env) ? Response.json({error:'QA 测试环境不发送邀请或正式邮件，也不创建真实支付。请使用已有测试账号。'},{status:403,headers:{'Cache-Control':'no-store'}}) : null
+export function qaExternalActionResponse(env={},action='') {
+  if(!isQaEnvironment(env))return null
+  if(['teacher-invitation','parent-invitation'].includes(action)) {
+    try {assertEnvironmentIsolation(env)} catch {return Response.json({error:'QA 邀请服务配置不正确，请联系管理员。'},{status:503,headers:{'Cache-Control':'no-store'}})}
+    return null
+  }
+  return Response.json({error:'QA 测试环境不发送账单邮件，也不创建真实支付。'},{status:403,headers:{'Cache-Control':'no-store'}})
 }

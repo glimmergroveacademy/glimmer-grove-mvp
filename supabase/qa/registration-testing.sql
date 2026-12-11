@@ -34,6 +34,7 @@ grant execute on function public.qa_registration_email_ready() to anon,authentic
 
 create or replace function public.hook_qa_registration_policy(event jsonb)
 returns jsonb language plpgsql set search_path='' as $$
+declare v_email text:=lower(btrim(event->'user'->>'email'));v_invited boolean;
 begin
  if not coalesce((select email_ready from qa_environment.registration_control where singleton),false) then
   return jsonb_build_object('error',jsonb_build_object('http_code',403,'message','QA 注册验证邮件尚未配置，请联系管理员。'));
@@ -41,7 +42,15 @@ begin
  if event->'user'->'app_metadata'->>'provider' is distinct from 'email' then
   return jsonb_build_object('error',jsonb_build_object('http_code',403,'message','QA 暂未开放 Google 登录，请使用测试邮箱注册。'));
  end if;
- if not exists(select 1 from qa_environment.registration_testers where enabled and email=lower(btrim(event->'user'->>'email'))) then
+ -- A genuine school/parent invitation makes the recipient an invited QA
+ -- tester. Trust only server reservations, never browser metadata or a URL.
+ v_invited:=exists(select 1 from public.teachers t where t.active and lower(btrim(t.email))=v_email
+   and t.invitation_id is not null and t.invitation_accepted_at is null
+   and (t.invitation_sent_at>now()-interval '7 days' or (t.invitation_sent_at is null and t.invitation_requested_at>now()-interval '2 minutes')))
+   or exists(select 1 from public.parent_invitations i where lower(btrim(i.recipient_email))=v_email
+   and i.revoked_at is null and i.accepted_at is null
+   and (i.sent_at>now()-interval '7 days' or (i.sent_at is null and i.requested_at>now()-interval '2 minutes')));
+ if not v_invited and not exists(select 1 from qa_environment.registration_testers where enabled and email=v_email) then
   return jsonb_build_object('error',jsonb_build_object('http_code',403,'message','此邮箱未加入 QA 测试名单，请联系管理员。'));
  end if;
  return public.hook_registration_policy(event);

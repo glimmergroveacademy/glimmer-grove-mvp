@@ -14,6 +14,15 @@ test('QA mail and payment actions fail closed while production actions are uncha
  const response=qaExternalActionResponse(qa);assert.equal(response.status,403);assert.match((await response.json()).error,/不发送/)
  assert.equal(qaExternalActionResponse({APP_ENV:'production'}),null)
 })
+
+test('QA permits only invitation actions on the dedicated QA database and URL',()=>{
+ for(const action of ['teacher-invitation','parent-invitation']) {
+   assert.equal(qaExternalActionResponse(qa,action),null)
+   assert.equal(qaExternalActionResponse({...qa,NEXT_PUBLIC_SITE_URL:environmentProjects.production.site},action).status,503)
+   assert.equal(qaExternalActionResponse({...qa,NEXT_PUBLIC_SUPABASE_URL:`https://${environmentProjects.production.database}.supabase.co`},action).status,503)
+ }
+ for(const action of ['draft','stripe','pdf','allow-invitations'])assert.equal(qaExternalActionResponse(qa,action).status,403)
+})
 test('Local development clears inherited database, email and payment credentials',()=>{
  const local=localDevelopmentEnvironment({...qa,STRIPE_SECRET_KEY:'live-key',GOOGLE_GMAIL_CLIENT_SECRET:'school-secret'},true)
  for(const key of ['NEXT_PUBLIC_SUPABASE_URL','NEXT_PUBLIC_SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','STRIPE_SECRET_KEY','GOOGLE_GMAIL_CLIENT_SECRET'])assert.equal(local[key],'')
