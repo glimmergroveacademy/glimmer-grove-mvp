@@ -49,7 +49,8 @@ begin
    and (t.invitation_sent_at>now()-interval '7 days' or (t.invitation_sent_at is null and t.invitation_requested_at>now()-interval '2 minutes')))
    or exists(select 1 from public.parent_invitations i where lower(btrim(i.recipient_email))=v_email
    and i.revoked_at is null and i.accepted_at is null
-   and (i.sent_at>now()-interval '7 days' or (i.sent_at is null and i.requested_at>now()-interval '2 minutes')));
+   and (i.sent_at>now()-interval '7 days' or (i.sent_at is null and i.requested_at>now()-interval '2 minutes')))
+   or public.school_registration_invitation_valid(v_email);
  if not v_invited and not exists(select 1 from qa_environment.registration_testers where enabled and email=v_email) then
   return jsonb_build_object('error',jsonb_build_object('http_code',403,'message','此邮箱未加入 QA 测试名单，请联系管理员。'));
  end if;

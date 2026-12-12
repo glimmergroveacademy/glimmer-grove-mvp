@@ -16,7 +16,7 @@ test('QA mail and payment actions fail closed while production actions are uncha
 })
 
 test('QA permits only invitation actions on the dedicated QA database and URL',()=>{
- for(const action of ['teacher-invitation','parent-invitation']) {
+ for(const action of ['teacher-invitation','parent-invitation','school-parent-invitation']) {
    assert.equal(qaExternalActionResponse(qa,action),null)
    assert.equal(qaExternalActionResponse({...qa,NEXT_PUBLIC_SITE_URL:environmentProjects.production.site},action).status,503)
    assert.equal(qaExternalActionResponse({...qa,NEXT_PUBLIC_SUPABASE_URL:`https://${environmentProjects.production.database}.supabase.co`},action).status,503)

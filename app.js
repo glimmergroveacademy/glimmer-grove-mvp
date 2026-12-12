@@ -3,6 +3,7 @@ import {paidCourseRegistrations,paidTransportStudentIds} from './src/registeredS
 import {studentMonthInvoiceNumber,invoiceNumberLabel,invoiceNumberMonth} from './src/invoiceNumbers.js'
 import {studentTimetable,timetableStates} from './src/studentTimetable.js'
 import {parentBillingOverview} from './src/parentBillingOverview.js'
+import {schoolInvitationStates,schoolInvitationPage} from './src/schoolParentInvitations.js'
 import {creditReasonOptions,studentCreditBalance,studentCreditPage} from './src/studentCredits.js'
 import {recentTransactionPage} from './src/billingTransactions.js'
 import {chicagoMonth,monthlyRenewalGroups} from './src/monthlyBilling.js'
@@ -64,6 +65,8 @@ import {
   registrationIsOpen,
   registrationEmailReady,
   setRegistrationOpen,
+  addSchoolParentInvitation,
+  sendSchoolParentInvitation,
   confirmManualPaymentForApplication,
   finalizeEnrollmentForApplication,
   saveTransportRequest,
@@ -110,6 +113,12 @@ const S = {
   qaRegistrationReady: false,
   registrationError: '',
   registrationSaving: false,
+  schoolParentInvitations: [],
+  schoolParentInvitationError: '',
+  schoolInvitationBusy: false,
+  schoolInvitationQuery: '',
+  schoolInvitationState: '',
+  schoolInvitationPage: 0,
   role: initialRole,
   roles: initialRole === 'teacher' ? ['teacher', 'parent'] : [initialRole],
   page: initialPage,
@@ -202,7 +211,7 @@ const labels = { parent: '家长端', teacher: '老师端', admin: '管理员' }
 const nav = {
   parent: [['home', '⌂', '首页'], ['children', '👧', '孩子'], ['my-applications', '✓', '申请'], ['courses', '📚', '课程'], ['transport', '🚗', '校车'], ['camp', '⛺', '营队'], ['gallery', '✎', '作业'], ['messages', '◌', '消息'], ['billing', '$', '账单']],
   teacher: [['teacher', '▦', '工作台'], ['roster', '人', '学生'], ['messages', '◌', '消息'], ['teacher-profile', '⚙', '我的资料']],
-  admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['courses', '📚', '课程'], ['transport', '🚗', '校车'], ['camp', '⛺', '营队'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
+  admin: [['admin', '▦', '总览'], ['applications', '✓', '申请'], ['courses', '📚', '课程'], ['transport', '🚗', '校车'], ['camp', '⛺', '营队'], ['terms', '🗓', '学期'], ['teachers', '👩‍🏫', '老师'], ['enrollments', '👥', '学生'], ['school-invitations', '✉', '家长邀请'], ['billing', '$', '财务'], ['backup', '⇩', '备份'], ['messages', '◌', '消息']]
 }
 const featureContext=()=>({environment:config.environment,role:S.role})
 const parentPageEnabled=page=>portalPageAvailable(page,featureContext())
@@ -880,7 +889,7 @@ function authScreen() {
       <span class="eyebrow">${sectionLabel("PARENT PORTAL")}</span>
       <h1>${isSignup ? '账号注册' : '账号登录'}</h1>
       <p>${isSignup ? '先验证邮箱，再设置登录密码。' : '登录后可以查看申请和付款状态。'}</p>
-      ${!registrationOpen ? `<div class="auth-notice" role="status"><strong>${S.registrationError || (S.registrationSettings.open===null?'正在读取注册状态…':registrationClosedMessage)}</strong><span>已有账号可继续登录；有效的教师和共享家长邀请仍可使用。</span></div>` : ''}
+      ${!registrationOpen ? `<div class="auth-notice" role="status"><strong>${S.registrationError || (S.registrationSettings.open===null?'正在读取注册状态…':registrationClosedMessage)}</strong><span>已有账号可继续登录；有效的学校注册、教师和共享家长邀请仍可使用。</span></div>` : ''}
       ${emailConfirmNotice}
       ${isSignup && qaSignupPreview ? '<div class="auth-notice" role="status"><strong>QA 注册表单预览</strong><span>测试环境尚未配置注册验证邮件，目前可以查看表单，暂不能发送邮件或完成新账号注册。管理员开关控制注册入口是否显示。</span></div>' : ''}
       ${S.confirmationEmail ? `<div class="auth-notice" role="status"><strong>请检查邮箱</strong><span>验证邮件已发送至 ${escapeHtml(S.confirmationEmail)}。请点击邮件中的链接设置密码，两次密码一致后完成注册；也请检查垃圾邮件文件夹。</span></div>` : ''}
@@ -914,6 +923,7 @@ function page() {
     teacher: teacherPage,
     'teacher-profile': teacherProfilePage,
     teachers: teachersPage,
+    'school-invitations': schoolParentInvitationsPage,
     terms: termsPage,
     roster: rosterPage,
     admin: adminPage,
@@ -1201,6 +1211,8 @@ async function refreshRemoteData() {
   S.studentComanagerError = data.studentComanagerError || ''
   S.adminReviewOverview = data.adminReviewOverview || {reviews:[],latest_updates:[]}
   S.adminReviewError = data.adminReviewError || ''
+  S.schoolParentInvitations = data.schoolParentInvitations || []
+  S.schoolParentInvitationError = data.schoolParentInvitationError || ''
   S.studentStampCache = {}
   S.applications = data.applications.map(mapRemoteApplication)
   S.requestHistoryRecords=[]
@@ -2015,8 +2027,58 @@ function adminPage() {
     <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>已提交 / 已通过 / 已开放付款 / 已入班</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
 }
 
+function schoolParentInvitationsPage() {
+  if(S.role!=='admin')return '<p>只有管理员可以管理注册邀请。</p>'
+  const result=schoolInvitationPage(S.schoolParentInvitations,{query:S.schoolInvitationQuery,state:S.schoolInvitationState,page:S.schoolInvitationPage})
+  S.schoolInvitationPage=result.page
+  const busy=S.schoolInvitationBusy?'disabled':''
+  const time=value=>value?new Date(value).toLocaleString('zh-CN'):'—'
+  const rows=result.rows.map(item=>[
+    escapeHtml(item.full_name || '待家长填写'),escapeHtml(item.email),
+    `<span class="status ${item.state==='activated'?'paid':'pending'}">${schoolInvitationStates[item.state] || '待邀请'}</span>${item.last_error?'<small class="school-invitation-error">最近一次发送失败，请重试。</small>':''}`,
+    `${time(item.sent_at)}${item.sent_at?`<small class="muted">已发送 ${Number(item.send_count) || 0} 次</small>`:''}`,time(item.accepted_at),
+    item.state==='activated'?'<span class="muted">已完成激活</span>':`<button class="button secondary compact-action" type="button" data-send-school-invitation="${escapeHtml(item.id)}" ${busy}>${item.sent_at?'重新发送':'发送邀请'}</button>`
+  ])
+  return `${head('PARENT INVITATIONS','家长注册邀请','邀请家长验证邮箱并设置密码；有效邀请不受公开注册开关限制，不会授予学生共享权限。')}
+    <section class="card school-invitation-create"><h2>新增注册邀请</h2><form class="auth-form" id="school-invitation-form"><label>家长邮箱<input class="field-input" id="school-invitation-email" type="email" required maxlength="254" autocomplete="off" ${busy}></label><div class="school-invitation-actions"><button class="button secondary" type="submit" value="draft" ${busy}>加入待邀请</button><button class="button primary" type="submit" value="send" ${busy}>添加并发送邀请</button></div></form><p class="tiny">加入待邀请不会发邮件。已有账号继续使用原密码或 Google 登录；未设置密码的家长会在邀请页面设置两次密码，登录后补全资料。邀请页面有效期为 7 天，邮箱验证链接按邮件提示的有效期使用。</p></section>
+    <section class="card table-card"><div class="section-title"><div><h2>注册邀请列表</h2><p>${result.total} 位家长${S.schoolInvitationBusy?' · 正在处理，请勿重复点击':''}</p></div><button class="button secondary" type="button" data-refresh-school-invitations ${busy}>刷新列表</button></div>
+    <form id="school-invitation-search" class="school-invitation-controls"><label>搜索姓名或邮箱<input class="field-input" id="school-invitation-query" value="${escapeHtml(S.schoolInvitationQuery)}"></label><label>邀请状态<select class="field-input" id="school-invitation-state"><option value="">全部状态</option>${Object.entries(schoolInvitationStates).map(([key,label])=>`<option value="${key}" ${S.schoolInvitationState===key?'selected':''}>${label}</option>`).join('')}</select></label><button class="button secondary" type="submit">搜索</button></form>
+    ${S.schoolParentInvitationError?`<p class="school-invitation-error" role="alert">${escapeHtml(S.schoolParentInvitationError)}</p>`:''}
+    ${rows.length?table(rows,['家长姓名','邮箱','状态','最近发送','激活时间','操作']):'<p class="muted">暂无符合条件的注册邀请。</p>'}
+    <div class="school-invitation-pagination"><button class="button secondary compact-action" data-school-invitation-page="${result.page-1}" ${result.page===0?'disabled':''}>上一页</button><span>第 ${result.page+1} / ${result.pages} 页 · 每页最多 10 位</span><button class="button secondary compact-action" data-school-invitation-page="${result.page+1}" ${result.page+1>=result.pages?'disabled':''}>下一页</button></div></section>`
+}
+
+async function performSchoolInvitation(action) {
+  if(S.schoolInvitationBusy)return
+  S.schoolInvitationBusy=true;S.schoolParentInvitationError='';render()
+  try{await action();if(isProductionConnected)await refreshRemoteData()}
+  catch(error){S.schoolParentInvitationError=errorLabel(error.message)}
+  finally{S.schoolInvitationBusy=false;render()}
+}
+
+async function handleSchoolInvitationSubmit(event) {
+  event.preventDefault()
+  const email=$('#school-invitation-email')?.value.trim().toLowerCase(),send=event.submitter?.value==='send'
+  if(!email || S.schoolInvitationBusy)return
+  if(send && !window.confirm(`向 ${email} 发送家长注册邀请邮件？`))return
+  await performSchoolInvitation(async()=>{
+    let id
+    if(isProductionConnected)id=await addSchoolParentInvitation(email)
+    else {
+      let item=S.schoolParentInvitations.find(item=>item.email===email)
+      if(!item){item={id:crypto.randomUUID(),email,full_name:'',state:'pending',send_count:0};S.schoolParentInvitations.unshift(item)}
+      id=item.id
+    }
+    if(send){
+      if(isProductionConnected)await sendSchoolParentInvitation(id)
+      else Object.assign(S.schoolParentInvitations.find(item=>item.id===id),{state:'sent',sent_at:new Date().toISOString(),send_count:1})
+      toast(isProductionConnected?'注册邀请已发送':'本地演示：邀请状态已更新，没有发送邮件')
+    }else toast('已加入待邀请列表，尚未发送邮件')
+  })
+}
+
 function registrationSettingsPanel() {
-  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?`<p class="tiny">${S.qaRegistrationReady?'QA 验证邮件已就绪；普通注册限测试名单邮箱，有效邀请可直接接受。':'QA 验证邮件尚未就绪，注册页可预览，暂不能发送验证邮件。'}Google 登录仍未在 QA 开放。</p>`:''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
+  return `<section class="card registration-settings"><div class="section-title"><div><h2>新账号注册</h2><p>控制邮箱和 Google 首次注册；已有账号登录和有效邀请不受影响。</p><button class="text-button" data-page="school-invitations">管理家长注册邀请 ›</button></div><span class="pill ${S.registrationSettings.open ? 'green' : 'gold'}">${S.registrationSettings.open===null?'状态暂不可用':S.registrationSettings.open?'已开放':'已关闭'}</span></div><form id="registration-settings-form"><label class="checkbox-label"><input id="registration-open" type="checkbox" ${S.registrationSettings.open?'checked':''} ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>开放新账号注册</label><p class="tiny">关闭时显示：${registrationClosedMessage}</p>${config.environment==='qa'?`<p class="tiny">${S.qaRegistrationReady?'QA 验证邮件已就绪；普通注册限测试名单邮箱，有效邀请可直接接受。':'QA 验证邮件尚未就绪，注册页可预览，暂不能发送验证邮件。'}Google 登录仍未在 QA 开放。</p>`:''}${S.registrationError?`<p role="alert">${escapeHtml(S.registrationError)}</p>`:''}<button class="button secondary" type="submit" ${S.registrationSettings.open===null || S.registrationSaving?'disabled':''}>${S.registrationSaving?'保存中…':'保存注册设置'}</button></form></section>`
 }
 
 function applicationsPage() {
@@ -3040,6 +3102,20 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $('#school-invitation-form')?.addEventListener('submit',handleSchoolInvitationSubmit)
+  $('#school-invitation-search')?.addEventListener('submit',event=>{event.preventDefault();S.schoolInvitationQuery=$('#school-invitation-query').value;S.schoolInvitationPage=0;render()})
+  $('#school-invitation-state')?.addEventListener('change',event=>{S.schoolInvitationState=event.target.value;S.schoolInvitationPage=0;render()})
+  $$('[data-school-invitation-page]').forEach(button=>button.onclick=()=>{S.schoolInvitationPage=Number(button.dataset.schoolInvitationPage);render()})
+  $('[data-refresh-school-invitations]')?.addEventListener('click',()=>performSchoolInvitation(async()=>{}))
+  $$('[data-send-school-invitation]').forEach(button=>button.onclick=()=>{
+    const item=S.schoolParentInvitations.find(item=>item.id===button.dataset.sendSchoolInvitation)
+    if(!item || !window.confirm(`向 ${item.email} 发送家长注册邀请邮件？`))return
+    performSchoolInvitation(async()=>{
+      if(isProductionConnected)await sendSchoolParentInvitation(item.id)
+      else Object.assign(item,{state:'sent',sent_at:new Date().toISOString(),send_count:(item.send_count || 0)+1})
+      toast(isProductionConnected?'注册邀请已发送':'本地演示：邀请状态已更新，没有发送邮件')
+    })
+  })
   $('[data-billing-history-scroll]')?.addEventListener('click',()=>$('#recent-transactions')?.scrollIntoView({behavior:'smooth',block:'start'}))
   $$('[data-student-timetable]').forEach(button=>button.onclick=()=>showStudentTimetable(button.dataset.studentTimetable))
   const transactionSearch=event=>{

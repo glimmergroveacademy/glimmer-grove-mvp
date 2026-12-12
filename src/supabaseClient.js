@@ -67,6 +67,9 @@ export async function loadPortalData({ role, userId } = {}) {
     request.payment_state = transportPayments.data?.[request.id] ?? null
   })
   if (role === 'admin') {
+    const invitations=await supabase.rpc('admin_school_parent_invitations')
+    data.schoolParentInvitations=invitations.data || []
+    data.schoolParentInvitationError=invitations.error ? '注册邀请暂时无法读取，请刷新后重试。' : ''
     const {data:overview,error}=await supabase.rpc('admin_student_review_overview')
     data.adminReviewOverview=overview || {reviews:[],latest_updates:[]}
     data.adminReviewError=error ? '资料确认状态暂时无法读取，请刷新重试。' : ''
@@ -620,6 +623,22 @@ export async function setRegistrationOpen(open) {
   const {data,error}=await (await getSupabase()).rpc('set_registration_open',{p_open:open})
   if(error)throw error
   return data===true
+}
+
+export async function addSchoolParentInvitation(email) {
+  const {data,error}=await (await getSupabase()).rpc('admin_add_school_parent_invitation',{p_email:email})
+  if(error)throw error
+  return data
+}
+
+export async function sendSchoolParentInvitation(invitationId) {
+  const supabase=await getSupabase()
+  const {data:{session}}=await supabase.auth.getSession()
+  if(!session)throw new Error('请先登录管理员账号')
+  const response=await fetch('/api/school-parent-invitations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({invitationId})})
+  const data=await response.json()
+  if(!response.ok)throw new Error(data.error || '注册邀请发送失败')
+  return data
 }
 
 export async function signInWithGoogle() {

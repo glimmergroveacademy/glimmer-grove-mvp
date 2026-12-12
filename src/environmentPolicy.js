@@ -22,7 +22,7 @@ export function assertEnvironmentIsolation(env={}) {
 }
 export function qaExternalActionResponse(env={},action='') {
   if(!isQaEnvironment(env))return null
-  if(['teacher-invitation','parent-invitation'].includes(action)) {
+  if(['teacher-invitation','parent-invitation','school-parent-invitation'].includes(action)) {
     try {assertEnvironmentIsolation(env)} catch {return Response.json({error:'QA 邀请服务配置不正确，请联系管理员。'},{status:503,headers:{'Cache-Control':'no-store'}})}
     return null
   }
