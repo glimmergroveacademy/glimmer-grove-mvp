@@ -2321,7 +2321,7 @@ function adminChildInvoiceEntry(invoice) {
 function adminChildCourseItem(app) {
   const [label, labelClass] = adminStatusLabel(app)
   const coursesText = app.courseIds.map((id) => courseDisplayTitle(courseById(id))).filter(Boolean).join('、') || '课程待定'
-  return `<div class="admin-child-item admin-child-item-notes"><div><b>${coursesText}</b><span>${app.id} · ${applicationPaymentPreference(app) || '未选择付款偏好'} · <i class="status ${labelClass}">${label}</i></span><label class="admin-note-field">学校备注<textarea data-admin-note="${app.id}" placeholder="记录面试、缴费、沟通、特殊情况...">${app.adminNotes || ''}</textarea></label></div><div class="admin-child-actions">${adminActions(app)}<button class="button secondary compact-action" data-save-admin-note="${app.id}">保存备注</button></div></div>`
+  return `<div class="admin-child-item admin-child-item-notes"><div><b>${coursesText}</b><span>${applicationPaymentPreference(app) || '未选择付款偏好'} · <i class="status ${labelClass}">${label}</i></span><label class="admin-note-field">学校备注<textarea data-admin-note="${app.id}" placeholder="记录面试、缴费、沟通、特殊情况...">${app.adminNotes || ''}</textarea></label></div><div class="admin-child-actions">${adminActions(app)}<button class="button secondary compact-action" data-save-admin-note="${app.id}">保存备注</button></div></div>`
 }
 
 function adminChildTransportItem(request) {
