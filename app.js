@@ -2,6 +2,7 @@ import {chineseCourseLevel,chineseLevelLabel,studentChineseLevels,filterStudentG
 import {paidCourseRegistrations,paidTransportStudentIds} from './src/registeredStudents.js'
 import {studentMonthInvoiceNumber,invoiceNumberLabel,invoiceNumberMonth} from './src/invoiceNumbers.js'
 import {studentTimetable,timetableStates} from './src/studentTimetable.js'
+import {parentBillingOverview} from './src/parentBillingOverview.js'
 import {creditReasonOptions,studentCreditBalance,studentCreditPage} from './src/studentCredits.js'
 import {recentTransactionPage} from './src/billingTransactions.js'
 import {chicagoMonth,monthlyRenewalGroups} from './src/monthlyBilling.js'
@@ -1788,7 +1789,7 @@ function billingPage() {
     ]
   })
   return `${head('BILLING', admin ? '财务与账单' : '账单与付款', admin ? '管理账单、收款、付款提醒及账户余额。' : '这里显示学校已公开的账单版本，可查看或下载。PDF 内容以该版本生成时为准。',admin?'<button class="button secondary" type="button" data-student-credits>学生抵扣余额</button>':'')}
-    ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张账单`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : `${billingReminderCard()}${paymentGateCard()}`}
+    ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张账单`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : parentBillingOverviewCard()}
     ${creditAccountPanel()}
     ${admin ? combinedBillingDrafts() : ''}
     <section class="card table-card" id="recent-transactions"><div class="section-title"><div><h2>${admin ? '最近交易' : '账单历史'}</h2><p>${admin ? escapeHtml(termDisplayName(activeTerm()))+' · '+transactionPage.total+' 条账单' : parentInvoiceVersions().length+' 个公开版本'}</p></div>${admin ? '<button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button>' : ''}</div>${transactionControls}${admin ? table(rows, ['账单', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', ''])+transactionPagination : `<div class="parent-invoice-list">${parentInvoiceRows.length?table(parentInvoiceRows,['账单','金额','付款状态','操作']):'<p class="muted">暂无已公开的账单。学校公开后，您可以在这里查看和下载。</p>'}</div>`}</section>`
@@ -1887,13 +1888,12 @@ function combinedBillingDrafts() {
   return `<section class="card table-card" id="pending-invoices"><div class="section-title"><div><h2>待开票项目</h2><p>${nextMonthKey()} 月付名单 · ${monthlyNote}</p><p>${groups.length} 组待开票费用 · 按学生和月份合并，生成前可调整明细；本月已有账单时合并为新版本。</p></div></div>${rows.length?table(rows,['家长','学生','账单月份','项目','预计金额','操作']):'<p class="muted">暂无待开票项目。</p>'}</section>`
 }
 
-function paymentGateCard() {
-  const invoice=availableInvoices().find(item=>item.payableVersion!==false && !['void','draft','paid'].includes(item.status) && (item.total || 0)>(item.paid || 0) && canPayChild(item.studentId))
-  if (!invoice) {
-    const hasInvoices=availableInvoices().length>0
-    return `<div class="payment-card card"><div><h2>${hasInvoices?'暂无可付款项':'暂无已公开账单'}</h2><strong>$0.00</strong><p>${hasInvoices?'已公开账单可在下方查看和下载；如需付款，请联系学校确认。':'学校公开账单后，您可以在这里查看付款信息。'}</p></div></div>`
-  }
-  return `<div class="payment-card card"><div><span class="eyebrow">${sectionLabel("PAYMENT OPEN")}</span><h2>${escapeHtml(invoice.student)} 的付款已开放</h2><strong>${usd(invoice.liveBalance ?? Math.max(0,invoice.total-(invoice.paid || 0)))}</strong><p>${escapeHtml(invoice.item || '课程账单')}${payLabel() ? ` · ${payLabel()}` : ''}</p><button class="button cream" data-pay="${invoice.id}">查看付款说明</button></div><div class="card-visual"><span>付款</span><span>${config.paymentMode === 'stripe' ? '银行卡' : 'QuickPay'}</span><b>${escapeHtml(invoiceDisplayNumber(invoice))}</b></div></div>`
+function parentBillingOverviewCard() {
+  const invoices=availableInvoices(),month=nextMonthKey()
+  const renewals=monthlyRenewalGroups({applications:parentApplications(),transports:S.transportRequests,students:S.students,courses,terms:S.terms,invoices:S.invoices,month,termId:activeTerm()?.id})
+  const summary=parentBillingOverview(invoices,renewals,month,invoice=>canPayChild(invoice.studentId) && !isDeletedChild(invoice.studentId) && !invoiceHasDeletedCourse(invoice))
+  const payments=summary.payable.map(invoice=>`<div class="billing-overview-invoice"><div><strong>${escapeHtml(invoice.student)}</strong><span>${escapeHtml(invoicePeriodLabel(invoice))} · ${usd(invoice.liveBalance ?? Math.max(0,invoice.total-(invoice.paid || 0)))}</span></div><button class="button cream" data-pay="${invoice.id}">查看付款说明</button></div>`).join('')
+  return `<section class="card parent-billing-overview"><h2>账单与付款概览</h2><div class="billing-overview-totals"><div class="billing-overview-primary"><span>${summary.payable.length?'当前可付款金额':invoices.length?'暂无可付款项':'暂无已公开账单'}</span><strong>${usd(summary.balance)}</strong><p>${summary.payable.length?`${summary.payable.length} 张账单可付款`:'学校公开并指定付款账单后，会在这里显示付款入口。'}</p></div><div class="billing-overview-next"><span>${month} 预计应付</span><strong>${usd(summary.nextExpected)}</strong><small>含下月已出账单余额和待出月费，正式金额以学校账单为准。</small></div></div>${payments?`<div class="billing-overview-invoices">${payments}</div>`:''}<div class="billing-overview-footer"><span>已公开账单可在下方查看和下载。</span><button class="button secondary" data-billing-history-scroll>查看账单清单</button></div></section>`
 }
 
 function teacherPage() {
@@ -3040,6 +3040,7 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $('[data-billing-history-scroll]')?.addEventListener('click',()=>$('#recent-transactions')?.scrollIntoView({behavior:'smooth',block:'start'}))
   $$('[data-student-timetable]').forEach(button=>button.onclick=()=>showStudentTimetable(button.dataset.studentTimetable))
   const transactionSearch=event=>{
     if(event.isComposing)return
