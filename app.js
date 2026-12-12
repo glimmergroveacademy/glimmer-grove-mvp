@@ -326,7 +326,7 @@ const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => Array.from(document.querySelectorAll(selector))
 const usd = (amount) => '$' + amount.toFixed(2)
 const root = $('#root')
-const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe 银行卡支付' : config.paymentMode === 'zelle' ? 'QuickPay / Zelle' : ''
+const payLabel = () => config.paymentMode === 'stripe' ? 'Stripe 银行卡支付' : config.paymentMode === 'zelle' ? 'Zelle' : ''
 const courseById = (id) => courses.find((course) => course.id === id)
 const courseTeacherName = (course) => { const name=teacherDisplayName(teacherForCourse(S.teachers,course),S.role,course?.teacher || '待定');return name==='TBD' ? '待定' : name }
 const courseIsDeleted = (course) => Boolean(course?.deletedAt || course?.deleted_at || course?.status === 'deleted')
@@ -1789,7 +1789,7 @@ function billingPage() {
     ]
   })
   return `${head('BILLING', admin ? '财务与账单' : '账单与付款', admin ? '管理账单、收款、付款提醒及账户余额。' : '这里显示学校已公开的账单版本，可查看或下载。PDF 内容以该版本生成时为准。',admin?'<button class="button secondary" type="button" data-student-credits>学生抵扣余额</button>':'')}
-    ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张账单`, 'gold')}${stat('▣', '付款方式', payLabel(), 'QuickPay/Zelle 或 Stripe', 'rust')}</div>` : parentBillingOverviewCard()}
+    ${admin ? `<div class="stat-grid">${stat('$', '已收款', usd(paidTotal), '已确认到账', 'green')}${stat('◷', '待收款', usd(dueTotal), `${unpaidCount} 张账单`, 'gold')}${stat('▣', '付款方式', payLabel(), 'Zelle 或 Stripe', 'rust')}</div>` : parentBillingOverviewCard()}
     ${creditAccountPanel()}
     ${admin ? combinedBillingDrafts() : ''}
     <section class="card table-card" id="recent-transactions"><div class="section-title"><div><h2>${admin ? '最近交易' : '账单历史'}</h2><p>${admin ? escapeHtml(termDisplayName(activeTerm()))+' · '+transactionPage.total+' 条账单' : parentInvoiceVersions().length+' 个公开版本'}</p></div>${admin ? '<button class="button secondary" data-toast="CSV 导出会在管理后台启用">⇩ 导出</button>' : ''}</div>${transactionControls}${admin ? table(rows, ['账单', '账期', '到期', '学生', '项目', '付款方式', '付款进度', '状态', ''])+transactionPagination : `<div class="parent-invoice-list">${parentInvoiceRows.length?table(parentInvoiceRows,['账单','金额','付款状态','操作']):'<p class="muted">暂无已公开的账单。学校公开后，您可以在这里查看和下载。</p>'}</div>`}</section>`
@@ -2511,7 +2511,7 @@ function backupPage() {
         ['申请', '申请状态和审核信息'],
         ['报名', '正式报名名单'],
         ['账单', '账单和付款状态'],
-        ['收款', 'QuickPay/Zelle/Stripe 收款记录']
+        ['收款', 'Zelle/Stripe 收款记录']
       ], ['数据集', '说明'])}
     </section>`
 }
@@ -4380,7 +4380,7 @@ async function handlePaymentConfirmSubmit(event) {
       const updatedInvoice = await confirmManualPaymentForApplication({
         applicationId: invoice.applicationId,
         invoiceId: invoice.id,
-        provider: config.paymentMode === 'stripe' ? 'manual' : 'quickpay',
+        provider: config.paymentMode === 'stripe' ? 'manual' : 'zelle',
         amountCents: Math.round(amount * 100),
         requestId: $('#payment-request-id')?.value,
         reference,
@@ -4403,7 +4403,7 @@ async function handlePaymentConfirmSubmit(event) {
         invoiceId: invoice.id,
         applicationId: invoice.applicationId || invoice.applicationIds?.[0] || '',
         student: invoice.student,
-        provider: config.paymentMode === 'stripe' ? 'manual' : 'quickpay',
+        provider: config.paymentMode === 'stripe' ? 'manual' : 'zelle',
         amount,
         reference: reference || `manual-${invoice.id}-${Date.now()}`,
         note,
@@ -5025,9 +5025,9 @@ function paymentPanel(total, invoiceId) {
   if (config.paymentMode === 'stripe') {
     return `<div class="demo-payment"><div><strong>待支付 ${usd(balance)}</strong>${credited}${credit}${S.role === 'parent' ? `<button class="button primary" data-stripe-checkout="${invoiceId}">银行卡付款 / Stripe</button>` : ''}${invoice?.checkoutSession ? `<button class="button secondary" data-cancel-checkout="${invoiceId}">取消银行卡结账</button>` : ''}</div></div>`
   }
-  return `<div class="quickpay-box">
-    <div><strong>QuickPay / Zelle</strong><span>请按以下信息付款，学校确认到账后报名完成。</span></div>
-    <div class="quickpay-grid">
+  return `<div class="zelle-box">
+    <div><strong>Zelle</strong><span>请按以下信息付款，学校确认到账后报名完成。</span></div>
+    <div class="zelle-grid">
       <div><small>收款人</small><b>${config.zelleRecipientName}</b></div>
       <div><small>收款账号</small><b>${config.zelleRecipientEmail}</b></div>
       <div><small>付款金额</small><b>${usd(balance)}</b></div>
@@ -5157,7 +5157,7 @@ function modalBind(course) {
       const confirmPrice = courseAllowsMonthly(course)
         ? `${usd(courseSemesterTuition(course, months))} / 学期；${usd(courseMonthlyTuition(course))} / 月`
         : `${usd(courseSemesterTuition(course, months))} / 学期`
-      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div><div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div>${courseFees(course).filter(fee=>draft['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']).map(fee=>`<div><span>${fee.label}</span><b>${usd(fee.amount)}</b></div>`).join('')}<div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 QuickPay/Zelle/Stripe 入口。</p></div>`
+      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div><div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div>${courseFees(course).filter(fee=>draft['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']).map(fee=>`<div><span>${fee.label}</span><b>${usd(fee.amount)}</b></div>`).join('')}<div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校确认并开放付款后，系统才会显示 invoice 和 Zelle/Stripe 入口。</p></div>`
       $('#next').textContent = '提交申请'
     } else {
       try {
@@ -5407,7 +5407,7 @@ async function updateApplication(payload) {
   if (isProductionConnected) {
     try {
       if (action === 'confirm') {
-        await confirmManualPaymentForApplication({ applicationId: id, provider: config.paymentMode === 'stripe' ? 'stripe' : 'quickpay' })
+        await confirmManualPaymentForApplication({ applicationId: id, provider: config.paymentMode === 'stripe' ? 'stripe' : 'zelle' })
       } else if (action === 'finalize') {
         await finalizeEnrollmentForApplication({ applicationId: id })
       } else {

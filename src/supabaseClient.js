@@ -450,7 +450,7 @@ export async function updateApplicationAdminNotes({ applicationId, adminNotes })
   return data
 }
 
-export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'quickpay', amountCents = null, note = '管理员手动确认收款', reference = '', requestId = crypto.randomUUID() }) {
+export async function confirmManualPaymentForApplication({ applicationId, invoiceId = '', provider = 'zelle', amountCents = null, note = '管理员手动确认收款', reference = '', requestId = crypto.randomUUID() }) {
   const supabase=await getSupabase()
   let targetId=invoiceId
   if(!targetId) {
