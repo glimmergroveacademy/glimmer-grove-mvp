@@ -1,6 +1,6 @@
 # QA 注册发信设置
 
-QA 的注册确认邮件和邮箱登录邀请邮件统一使用 `supabase/qa/templates/account-welcome.html`，主题为“拾光中文学校｜邮箱验证与账号激活（QA 测试）”。模板包含学校介绍、问候、验证按钮、首次设置密码及已有账号操作说明，并明确标记 QA。按钮始终使用 Supabase 的 `{{ .ConfirmationURL }}`，不写死或替换邀请参数。仅在 QA Auth 的 confirmation / magic_link 邮件模板中配置，禁止直接同步到正式环境；更新模板本身不会发送邮件。
+QA 的注册确认邮件和邮箱登录邀请邮件统一使用 `supabase/qa/templates/account-welcome.html`，主题为“拾光中文学校｜邮箱验证 / Verify Your Email (QA)”。问候、学校介绍、验证按钮、首次设置密码、已有账号操作说明和署名均为中英双语，并明确标记 QA。按钮始终使用 Supabase 的 `{{ .ConfirmationURL }}`，不写死或替换邀请参数。仅在 QA Auth 的 confirmation / magic_link 邮件模板中配置，禁止直接同步到正式环境；更新模板本身不会发送邮件。
 
 目标只有 QA：Supabase `jkboexrgrmdrejabbood`，网址 `https://glimmer-grove-qa.vercel.app`。生产配置不随此操作改变。按用户 2026-12-10 的明确要求，QA 已取消 Vercel 登录保护；应用账号登录、测试邮箱名单和数据库权限规则继续生效，邮件验证链接可直接打开。
 
