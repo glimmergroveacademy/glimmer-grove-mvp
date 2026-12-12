@@ -71,5 +71,28 @@ test('Database RPC and direct writes enforce required fees without rewriting pri
   await db.exec('reset role')
   assert.deepEqual(await choices(manual.applicationId),{include_book_fee:false,include_material_fee:false,include_clothing_fee:false})
   await assert.rejects(db.exec('update courses set clothing_fee_cents=-1'),/check constraint/)
+  // Reproduce the imported old single-fee flag after art/dance catalog fees
+  // were split; preserve existing invoices and parents who did not select it.
+  await db.exec(`insert into courses(id,term_id,title,category,status,eligible_grades,capacity,semester_tuition_cents,material_fee_cents,clothing_fee_cents)
+    values('${id(32)}','${id(20)}','美术 · 小工匠二阶','美术','open',array['Grade 1'],20,5000,5000,0),
+    ('${id(33)}','${id(20)}','舞蹈 · 一阶','舞蹈','open',array['Grade 1'],20,5000,0,3500);
+    alter table application_course_choices disable trigger enforce_course_fee_selection;`)
+  for(const [n,course,selected,imported,billed] of [[60,32,true,true,false],[61,33,true,true,false],[62,32,false,true,false],[63,32,true,false,false],[64,33,true,true,true]]) {
+    await db.query('insert into applications(id,parent_id,student_id,term_id,course_id,status,parent_notes,admin_notes) values($1,$2,$3,$4,$5,$6,$7,$8)',[id(n),id(1),id(10),id(20),id(course),'accepted','Original choice Includes fee',imported?'由学校从春季报名表第 13 行导入；资料尚待家长补全确认。':'Manual application'])
+    await db.query('insert into application_course_choices(application_id,course_id,include_book_fee) values($1,$2,$3)',[id(n),id(course),selected])
+    if(billed) await db.query('insert into invoices(id,application_id,student_id,term_id,status) values($1,$2,$3,$4,$5)',[id(90),id(n),id(10),id(20),'paid'])
+  }
+  await db.exec('alter table application_course_choices enable trigger enforce_course_fee_selection')
+  const correction=await readFile(new URL('../supabase/migrations/20261212050000_course_invoice_names_and_imported_fees.sql',import.meta.url),'utf8')
+  await db.exec(correction)
+  assert.deepEqual(await choices(id(60)),{include_book_fee:false,include_material_fee:true,include_clothing_fee:false})
+  assert.deepEqual(await choices(id(61)),{include_book_fee:false,include_material_fee:false,include_clothing_fee:true})
+  assert.equal((await choices(id(62))).include_material_fee,false,'unselected optional fee stays off')
+  for(const n of [63,64]) assert.equal((await choices(id(n))).include_book_fee,true,'manual or billed selections are untouched')
+  const importedDraft=(await db.query("select preview_combined_invoice($1,$2,$3::uuid[],array[]::uuid[],'semester','2026-09') result",[id(10),id(20),[id(60),id(61)]])).rows[0].result
+  assert.deepEqual(importedDraft.lines.filter(l=>['material','clothing'].includes(l.component)).map(l=>[l.component,l.amount_cents,l.description]).sort(),[['clothing',3500,'Dance - Level 1 Clothing Fee'],['material',5000,'Art - Little Artisans - Level 2 Materials Fee']])
+  assert(!importedDraft.lines.some(l=>l.component==='book'))
+  await db.exec(correction)
+  assert.equal((await choices(id(60))).include_material_fee,true,'correction is safe to repeat')
  }finally{await db.close()}
 })
