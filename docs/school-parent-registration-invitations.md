@@ -15,5 +15,6 @@
 - QA Auth 回跳地址须允许 `https://glimmer-grove-qa.vercel.app/school-parent-activate**`，因为链接附有邀请编号与随机凭据。原有回跳地址和 SMTP 保留。
 - 用户确认后才执行正式发布。新的 migration 若发现**该数据库自身**存在已完成的 `spring-2027-responses-20261211` 导入批次，会将其中家长加入待邀请；不创建账号，不发送邮件，不将其标记已验证。此流程直接复用正式版既有账号、学生和申请。
 - 正式上线同时须为正式 Auth 增加对应 `/school-parent-activate**` 回跳地址。不要把 QA 配置或测试名单复制到正式版。
+- 正式版验证邮件使用 `supabase/templates/account-welcome.html`，保留已确认的中英双语正文并移除 QA 标识。主题为全英文 `Glimmer Grove Academy | Verify Your Email`。仅更新 confirmation / magic_link 主题和正文及新增邀请回跳地址，保持正式版自己的 SMTP、注册开关和认证 Hook 配置。
 
 后台发信使用 Supabase OTP 邮件，不使用学校 Gmail API 或账单草稿功能。所有新增、预留、发信和完成 RPC 均检查管理员身份；邮箱及密码仍由 Supabase Auth 验证。Token 不出现在管理员列表接口中。验证测试使用本地数据库和模拟发信，不向真实家长发送邮件。
