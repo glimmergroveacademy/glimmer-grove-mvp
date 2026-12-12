@@ -101,6 +101,7 @@ import {
 let courses = []
 
 const weeklyHomework = []
+let adminOverviewObserver
 
 const urlParams = new URLSearchParams(window.location.search)
 const routeOverrideAllowed = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
@@ -133,6 +134,7 @@ const S = {
   adminChildSearch: '',
   adminChildPendingOnly: true,
   adminChildPage: 0,
+  adminRecentApplicationPage: 0,
   adminShowDeletedStudents: false,
   adminStudentRegisteredOnly: true,
   adminStudentPage: 0,
@@ -2015,7 +2017,31 @@ function adminCourseCapacityPanel() {
     const percent=capacity ? Math.min(100,enrolled/capacity*100) : 0
     return `<div class="capacity-row" data-capacity-course="${escapeHtml(course.id)}"><div><strong>${escapeHtml(courseDisplayTitle(course))}</strong><small>${enrolled} / ${capacity}</small></div><div><span style="width:${percent}%"></span></div></div>`
   }).join('')
-  return `<div class="card capacity"><div class="section-title"><div><h2>课程容量</h2><p>${term ? escapeHtml(termDisplayName(term))+' · 正式报名人数 / 课程容量' : '尚未设置当前学期'}</p></div><button class="text-button" data-page="courses">管理</button></div>${rows || '<p class="muted">当前学期暂无普通课程。</p>'}</div>`
+  return `<div class="card capacity"><div class="section-title"><div><h2>课程容量</h2><p>${term ? escapeHtml(termDisplayName(term))+' · 正式报名人数 / 课程容量' : '尚未设置当前学期'}</p></div><button class="text-button" data-page="courses">管理</button></div><div class="capacity-course-list" tabindex="0" role="region" aria-label="当前学期课程容量，可上下滚动">${rows || '<p class="muted">当前学期暂无普通课程。</p>'}</div></div>`
+}
+
+function adminRecentApplicationsPanel() {
+  const term=S.terms.find(item=>item.status==='active')
+  const recent=term ? S.applications.filter(app=>!app.supersededAt && app.termId===term.id).sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)) : []
+  const pages=Math.max(1,Math.ceil(recent.length/12))
+  S.adminRecentApplicationPage=Math.max(0,Math.min(S.adminRecentApplicationPage,pages-1))
+  const page=S.adminRecentApplicationPage
+  return `<section class="card table-card admin-recent-applications"><div class="section-title"><div><h2>最近申请</h2><p>${term ? escapeHtml(termDisplayName(term))+' · 最新申请在前' : '尚未设置当前学期'}</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${recent.length ? applicationAdminTable(recent.slice(page*12,page*12+12)) : '<p class="muted">当前学期暂无课程申请。</p>'}<div class="admin-recent-pagination"><button class="button secondary" data-recent-application-page="${page-1}" ${page===0?'disabled':''}>上一页</button><span>第 ${page+1} / ${pages} 页 · 共 ${recent.length} 条 · 每页最多 12 条</span><button class="button secondary" data-recent-application-page="${page+1}" ${page>=pages-1?'disabled':''}>下一页</button></div></section>`
+}
+
+function bindAdminOverviewDimensions() {
+  adminOverviewObserver?.disconnect()
+  adminOverviewObserver=null
+  const panels=$('.admin-overview-panels'),chart=panels?.querySelector('.enrollment-chart'),capacity=panels?.querySelector('.capacity')
+  if(!panels || !chart || !capacity) return
+  const update=()=>{
+    const sideBySide=getComputedStyle(panels).gridTemplateColumns.trim().split(/\s+/).length>1
+    capacity.style.setProperty('--capacity-panel-height',sideBySide ? `${Math.ceil(chart.getBoundingClientRect().height*1.5)}px` : '360px')
+  }
+  update()
+  adminOverviewObserver=new ResizeObserver(update)
+  adminOverviewObserver.observe(chart)
+  adminOverviewObserver.observe(panels)
 }
 
 function adminPage() {
@@ -2029,8 +2055,8 @@ function adminPage() {
     ${termSelector()}
     ${registrationSettingsPanel()}
     <div class="stat-grid admin-stats">${stat('审', '已提交', String(submitted), '总有效申请', 'gold')}${stat('✓', '已通过', String(accepted), '已通过及之后', 'green')}${stat('$', '待付款', String(paymentOpen), '已公开并用于付款', 'rust')}${stat('人', '已入班', String(enrolled), '正式报名', 'blue')}</div>
-    <section class="two-col"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">状态</span></div>${statusCountTimeline({ submitted, accepted, paymentOpen, enrolled })}</div>${adminCourseCapacityPanel()}</section>
-    <section class="card table-card"><div class="section-title"><div><h2>最近申请</h2><p>已提交 / 已通过 / 待付款 / 已入班</p></div><button class="text-button" data-page="applications">查看全部 ›</button></div>${applicationAdminTable()}</section>`
+    <section class="two-col admin-overview-panels"><div class="card enrollment-chart"><div class="section-title"><div><h2>申请状态</h2><p>当前招生漏斗</p></div><span class="pill">状态</span></div>${statusCountTimeline({ submitted, accepted, paymentOpen, enrolled })}</div>${adminCourseCapacityPanel()}</section>
+    ${adminRecentApplicationsPanel()}`
 }
 
 function schoolParentInvitationsPage() {
@@ -3108,6 +3134,8 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  bindAdminOverviewDimensions()
+  $$('[data-recent-application-page]').forEach(button=>button.onclick=()=>{S.adminRecentApplicationPage=Number(button.dataset.recentApplicationPage);render()})
   $('#find-profile-continue')?.addEventListener('click',()=>$('#profile-continue-section')?.scrollIntoView({behavior:'smooth',block:'center'}))
   $('#school-invitation-form')?.addEventListener('submit',handleSchoolInvitationSubmit)
   $('#school-invitation-search')?.addEventListener('submit',event=>{event.preventDefault();S.schoolInvitationQuery=$('#school-invitation-query').value;S.schoolInvitationPage=0;render()})
