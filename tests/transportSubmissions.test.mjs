@@ -957,6 +957,34 @@ test('One current transport per child/term; replacement requires current confirm
       assert.equal((await db.query("select count(*)::int n from parent_request_events where request_id=$1 and event_type='withdrawn'",[retry.id])).rows[0].n,1)
       await system()
     })
+    await t.test('Parents see only anonymous course-wide application counts, including other families before approval',async()=>{
+      await system();await db.exec(await sql('migrations/20261212080000_course_application_counts.sql'))
+      const course=id(930),term=id(920)
+      await db.query("insert into courses(id,term_id,title,category,eligible_grades,status,semester_tuition_cents,allow_trial) values($1,$2,'Count Test','数学',array['Grade 1'],'open',100000,true)",[course,term])
+      const children=[],apps=[]
+      for(const parent of [1,2]) {
+        await identity(parent)
+        const child=await rpc('save_my_student',[JSON.stringify({full_name:'Count Student '+parent,grade:'Grade 1',elementary_school:'School A',pediatrician_name:'Clinic',pediatrician_phone:'555',allergies:'None',emergency_contacts:[{name:'Aunt',phone:'555',relationship:'Aunt'}],review_term_id:term,confirm_term_review:true}),null]);children.push(child.id)
+        apps.push((await rpc('submit_parent_course_application',[child.id,course,'',false,false,false,parent===1])).id)
+      }
+      const counts=async()=>(await db.query('select * from parent_course_application_counts() where course_id=$1',[course])).rows[0]
+      const expect=async(registration,trial)=>assert.deepEqual(await counts(),{course_id:course,registration_count:registration,trial_count:trial})
+      await identity(1);await expect(1,1)
+      assert.equal((await db.query('select * from students where id=$1',[children[1]])).rows.length,0,'other family student records stay hidden')
+      assert.equal((await db.query('select * from applications where id=$1',[apps[1]])).rows.length,0,'other family application records stay hidden')
+      await identity(4);await rpc('decide_course_application',[apps[1],'waitlisted']);await identity(1);await expect(1,1)
+      await identity(4);await rpc('decide_course_application',[apps[1],'declined']);await identity(1);await expect(0,1)
+      await identity(4);await rpc('decide_course_application',[apps[0],'accepted'])
+      await identity(1);await rpc('resolve_parent_trial_application',[apps[0],'register']);await expect(1,0)
+      await rpc('withdraw_parent_application',[apps[0]]);await expect(0,0)
+      const retry=await rpc('submit_parent_course_application',[children[0],course,'',false,false,false,true]);await expect(0,1)
+      await system();await db.query("select set_config('glimmer.confirm_student_deletion',$1,false)",[children[0]])
+      await db.query('update students set deleted_at=now() where id=$1',[children[0]])
+      await db.query("select set_config('glimmer.confirm_student_deletion','',false)");await identity(1);await expect(0,0)
+      assert.notEqual(retry.id,apps[0])
+      await db.exec('reset role;set role anon');await assert.rejects(db.query('select * from parent_course_application_counts()'),/permission denied/)
+      await system()
+    })
     await db.exec('reset role;set role anon');await assert.rejects(db.query('select * from parent_request_events'),/permission denied/)
     await assert.rejects(rpc('my_transport_waitlist_positions'),/permission denied/)
   } finally {await db.close()}

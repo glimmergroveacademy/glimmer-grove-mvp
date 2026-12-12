@@ -1,5 +1,6 @@
 import {chineseCourseLevel,chineseLevelLabel,studentChineseLevels,filterStudentGroups} from './src/studentManagementFilters.js'
 import {trialPending,trialDecisionDate,trialRegistrationAvailable,trialApplicationLabel} from './src/courseTrials.js'
+import {courseApplicantCounts} from './src/courseApplicants.js'
 import {paidCourseRegistrations,paidTransportStudentIds} from './src/registeredStudents.js'
 import {studentMonthInvoiceNumber,invoiceNumberLabel,invoiceNumberMonth} from './src/invoiceNumbers.js'
 import {studentTimetable,timetableStates} from './src/studentTimetable.js'
@@ -159,6 +160,8 @@ const S = {
     camp: { name: '', grade: '', sort: 'default' }
   },
   enrollmentPages: {courses:0,camp:0},
+  courseApplicationCounts: {},
+  courseApplicationCountsError: '',
   transportStudentId: '',
   transportSubmitting: false,
   transportFeedback: '',
@@ -1232,6 +1235,8 @@ async function refreshRemoteData() {
     notes: student.notes || '',
     adminNotes: S.role === 'admin' ? student.adminNotes || '' : ''
   }))
+  S.courseApplicationCounts=data.courseApplicationCounts || {}
+  S.courseApplicationCountsError=data.courseApplicationCountsError || ''
   S.studentPermissions = data.studentPermissions || {}
   S.studentReviews = data.studentReviews || {}
   S.studentComanagers = data.studentComanagers || {}
@@ -1698,6 +1703,7 @@ function courseCard(course) {
   const months = course.billingMonths || 4.5
   const visual = courseVisual(course)
   const seats = courseCapacity(course,S.applications,S.enrollments)
+  const applicants=isProductionConnected ? S.courseApplicationCounts[course.id] : courseApplicantCounts(course,S.applications,S.students)
   const billingNote = courseAllowsMonthly(course)
     ? `${course.term} · 可按月或整学期付款${courseFees(course).map(fee=>` · ${fee.label} ${usd(fee.amount)}（${fee.required?'必购':'可选'}）`).join('')}`
     : `${course.term} · 整学期价格${courseFees(course).map(fee=>` · ${fee.label} ${usd(fee.amount)}（${fee.required?'必购':'可选'}）`).join('')}`
@@ -1705,6 +1711,7 @@ function courseCard(course) {
     <div class="course-cover ${visual.color}"><span>${visual.icon}</span><i>${course.cat}</i></div>
     <div class="course-body"><small>${course.en}</small><h2>${courseDisplayTitle(course)}</h2><p>${escapeHtml(course.desc || '')}</p>
       <ul><li>▣ ${courseDisplayTime(course)}</li><li>♙ ${escapeHtml(courseTeacherName(course))}</li><li>${courseEligibleGrades(course).map(gradeLabel).join(' / ') || '所有年级'}</li></ul>
+      ${S.role==='parent' && !isCamp(course) && !deleted ? `<div class="course-applicant-counts" aria-label="课程申请人数">${!S.courseApplicationCountsError && applicants ? `<span>注册申请 <b>${applicants.registration}</b> 人</span><span>试课申请 <b>${applicants.trial}</b> 人</span>` : '<span class="muted">申请人数暂不可用，请刷新重试</span>'}</div>` : ''}
       <div class="course-footer"><div><strong>${usd(courseSemesterTuition(course, months))} / 学期</strong>${courseAllowsMonthly(course) ? `<strong class="semester-price">${usd(courseMonthlyTuition(course))} / 月</strong>` : ''}<small>${billingNote}</small></div>
         ${S.role === 'admin' ? deleted ? '<div class="admin-actions"><span class="status deleted">已删除</span></div>' : `<div class="admin-actions"><span class="status ${open ? 'paid' : 'pending'}">${open ? '开放报名' : '已关闭'}</span><button class="button secondary" data-course-toggle="${course.id}">${open ? '关闭报名' : '开放报名'}</button><button class="button secondary" data-course-edit="${course.id}">编辑课程</button></div>` : deleted ? '' : `<button class="button primary" data-apply="${course.id}">申请</button>`}
       </div>

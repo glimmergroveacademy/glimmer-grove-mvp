@@ -42,12 +42,15 @@ export async function loadPortalData({ role, userId } = {}) {
     supabase.from('course_messages').select('*, courses(id, title, category, teacher_id), sender:profiles!course_messages_sender_id_fkey(id, full_name, email, role)').order('created_at')
   ])
 
-  const [creditResult, destinationResult, homeworkResult] = await Promise.all([
+  const [creditResult, destinationResult, homeworkResult, applicantCounts] = await Promise.all([
     supabase.rpc('my_student_credit_ledger'),
     supabase.from('transport_destinations').select('*').order('school_name'),
-    supabase.from('teacher_weekly_updates').select('id,course_id,teacher_id,title,due_on,homework,week_key,published_at,teacher_homework_files(id,file_name,mime_type,size_bytes,status)').eq('status','published').is('deleted_at',null).order('published_at',{ascending:false})
+    supabase.from('teacher_weekly_updates').select('id,course_id,teacher_id,title,due_on,homework,week_key,published_at,teacher_homework_files(id,file_name,mime_type,size_bytes,status)').eq('status','published').is('deleted_at',null).order('published_at',{ascending:false}),
+    role==='parent' ? supabase.rpc('parent_course_application_counts') : Promise.resolve({data:[]})
   ])
   const data = { courses: courses || [], teachers: teachers || [], terms: terms || [], profiles: profiles || [], students: students || [], applications: applications || [], invoices: invoices || [], payments: payments || [], enrollments: enrollments || [], transportRequests: transportRequests || [], transportDestinations: destinationResult.data || [], destinationError: destinationResult.error?.message || '', portalMessages: portalMessages || [], courseMessages: courseMessages || [], credits: creditResult.data || [], creditError: creditResult.error?.message || '' }
+  data.courseApplicationCounts=Object.fromEntries((applicantCounts.data || []).map(row=>[row.course_id,{registration:Number(row.registration_count),trial:Number(row.trial_count)}]))
+  data.courseApplicationCountsError=applicantCounts.error ? '申请人数暂时无法读取' : ''
   if(role==='parent') {
     const {data:versions,error}=await supabase.rpc('my_invoice_versions')
     if(error) throw new Error('暂时无法读取已公开账单，请刷新重试')
