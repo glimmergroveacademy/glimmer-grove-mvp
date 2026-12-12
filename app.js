@@ -1340,7 +1340,7 @@ function parentProfilePage() {
   const missing = parentProfileMissingFields(profile)
   const email = S.user.email || profile.email || ''
   return `${head('MY PROFILE', '我的资料', needsCompletion ? '请先完善以下基本资料。' : '修改家长资料；老师档案和已有孩子资料会保留。')}
-    ${firstVisit ? '<section class="auth-notice" role="status"><strong>欢迎使用家长端，请先浏览我的资料</strong><span>基本资料已在注册时填写。紧急联系人、共享家长和头像可以稍后添加；浏览后点击页面下方的“我已浏览，继续使用”。如有修改，请先保存。</span></section>' : ''}
+    ${firstVisit ? `<section class="profile-required-alert profile-first-visit-alert" role="alert"><span class="profile-alert-icon" aria-hidden="true">!</span><div><h2>还差一步：请确认浏览，才能继续使用</h2><p>填好并保存姓名、电话后，还需点击页面下方的金色按钮<strong>“点击此处继续使用”</strong>，才能进入学生、课程、申请等页面。紧急联系人、共享家长和头像可以稍后完善。</p><button class="button secondary compact-action" type="button" id="find-profile-continue">前往继续使用按钮 ↓</button></div></section>` : ''}
     ${needsCompletion ? `<section class="profile-required-alert" role="alert"><span class="profile-alert-icon" aria-hidden="true">!</span><div><h2>请完善信息并保存后继续</h2><p>必填资料：姓名、电话、邮箱。当前待完善：<strong>${missing.join('、')}</strong>。</p><button class="button primary compact-action" type="button" id="complete-parent-profile">去完善资料</button></div></section>` : ''}
     <section class="card parent-profile-card"><form class="auth-form" id="parent-profile-form">
       <div class="parent-avatar-editor"><div class="parent-avatar-preview" id="parent-avatar-preview"></div><div><label class="button secondary" for="parent-avatar-file">选择头像</label><input id="parent-avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden><button class="button secondary" type="button" id="parent-avatar-remove">移除头像</button><p class="muted">支持 JPG、PNG、WebP，图片不超过 10 MB。</p></div></div>
@@ -1348,7 +1348,7 @@ function parentProfilePage() {
       <label>电话（必填）<input class="field-input" id="parent-profile-phone" type="tel" required maxlength="60" autocomplete="tel" value="${escapeHtml(profile.phone || '')}"></label>
       <label>登录邮箱<input class="field-input" id="parent-profile-email" value="${escapeHtml(email)}" readonly></label>
       <p class="muted">登录邮箱暂不支持自行修改，如需更换请联系管理员。</p>
-      <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">${needsCompletion ? '保存并继续' : '保存资料'}</button></div>
+      <div class="admin-actions"><button class="button secondary" type="reset">撤销修改</button><button class="button primary" id="parent-profile-submit" type="submit">${needsCompletion ? '保存基本资料' : '保存资料'}</button></div>
     </form></section>
     <section class="card parent-profile-card"><h2>邀请家长</h2><p class="muted">填写邮箱并选择权限即可邀请，也可以暂不分享孩子。以后新增或编辑孩子时再勾选共享，沿用该家长的统一权限。</p>
     ${needsCompletion ? '<p class="muted">请先保存完整的本人资料，再发送邀请。</p>' : `<form class="auth-form" id="parent-invitation-form"><label>对方邮箱<input class="field-input" id="parent-invitation-email" type="email" required maxlength="254" autocomplete="off"></label><label>统一权限<select class="field-input" id="parent-invitation-permission">${permissionOptions('view')}</select></label><p class="muted">仅查看：不能修改或缴费；查看并缴费：可付款；共同管理：可编辑资料和课程申请，仍需学校审核。</p><fieldset class="sharing-options"><legend>共享孩子（选填，可稍后设置）</legend>${activeChildren().filter(student => student.parentId === S.user.id).map(student => `<label><input type="checkbox" name="invite-student" value="${escapeHtml(student.id)}">${escapeHtml(student.name)}</label>`).join('') || '<p class="muted">暂无自己建立的孩子，可先发送邀请，以后添加孩子时再勾选共享。</p>'}</fieldset><button class="button secondary" type="submit" >发送家长邀请</button></form>`}
@@ -1359,7 +1359,7 @@ function parentProfilePage() {
       const children = S.students.filter(child => ids.includes(child.id)).map(child => escapeHtml(child.name)).join('、')
       return `<li class="sharing-record">${escapeHtml(account.email)}<br><span class="muted">${account.accepted ? '已接受' : '待接受邀请'} · 共享孩子：${children || '暂无共享孩子'}</span><form class="auth-form parent-permission-form" data-email="${escapeHtml(account.email)}"><label>我授予该家长的权限<select class="field-input" name="permission">${permissionOptions(account.permission || 'view')}</select></label><p class="muted">适用于分享给该家长的全部孩子；保存后立即生效，无需对方确认。</p><div class="admin-actions"><button class="button secondary compact-action" type="submit">保存权限</button><button class="button danger compact-action" type="button" data-parent-remove="${escapeHtml(account.email)}">移除共享家长</button></div></form>${account.received_student_ids?.length ? `<p class="muted">对方授予我的权限：${parentPermissionLabel(account.received_permission)}</p>` : ''}</li>`
     }).join('')}</ul>` : ''}</section>
-    <section class="card parent-profile-card"><h2>紧急联系人</h2><p class="muted">家庭默认联系人选填，最多三位。可以随时添加或删除；学生档案仍须至少一位联系人，保存的学生资料不会随家庭默认变动。</p><form class="auth-form" id="parent-emergency-form">${emergencyContactEditor('parent-emergency',profile.emergency_contacts || [])}<button class="button primary" type="submit">保存紧急联系人</button></form></section>${firstVisit ? `<section class="card parent-profile-card"><button class="button primary" type="button" id="parent-profile-reviewed" ${needsCompletion?'disabled':''}>我已浏览，继续使用</button></section>` : ''}`
+    <section class="card parent-profile-card"><h2>紧急联系人</h2><p class="muted">家庭默认联系人选填，最多三位。可以随时添加或删除；学生档案仍须至少一位联系人，保存的学生资料不会随家庭默认变动。</p><form class="auth-form" id="parent-emergency-form">${emergencyContactEditor('parent-emergency',profile.emergency_contacts || [])}<button class="button primary" type="submit">保存紧急联系人</button></form></section>${firstVisit ? `<section class="card parent-profile-card profile-continue-card" id="profile-continue-section"><h2>浏览完成后，请点击这里继续</h2><p>${needsCompletion?'请先补全并保存姓名、电话和邮箱，再点击下方按钮。':'基本资料已完整。请点击下方金色按钮，完成首次浏览确认后即可使用其他页面。'}</p><button class="button profile-continue-button" type="button" id="parent-profile-reviewed" ${needsCompletion?'disabled':''}>点击此处继续使用 →</button></section>` : ''}`
 }
 
 function parentInvitationHistory(email) {
@@ -3102,6 +3102,7 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $('#find-profile-continue')?.addEventListener('click',()=>$('#profile-continue-section')?.scrollIntoView({behavior:'smooth',block:'center'}))
   $('#school-invitation-form')?.addEventListener('submit',handleSchoolInvitationSubmit)
   $('#school-invitation-search')?.addEventListener('submit',event=>{event.preventDefault();S.schoolInvitationQuery=$('#school-invitation-query').value;S.schoolInvitationPage=0;render()})
   $('#school-invitation-state')?.addEventListener('change',event=>{S.schoolInvitationState=event.target.value;S.schoolInvitationPage=0;render()})
@@ -3252,7 +3253,7 @@ function bind() {
   $('[data-student-credits]')?.addEventListener('click',()=>showStudentCreditModal())
   $('[data-google-auth]')?.addEventListener('click', handleGoogleAuth)
   $$('[data-sign-out]').forEach((button) => button.addEventListener('click', handleSignOut))
-  $$('[data-page]').forEach((button) => button.onclick = () => { resetParentAvatarDraft(); S.page = button.dataset.page; render(); if (S.role === 'parent' && S.user && parentProfileNeedsCompletion(ownParentProfile())) $('.profile-required-alert')?.scrollIntoView({behavior:'smooth',block:'start'}) })
+  $$('[data-page]').forEach((button) => button.onclick = () => { resetParentAvatarDraft(); S.page = button.dataset.page; render(); if (S.role === 'parent' && S.user && (parentProfileNeedsCompletion(ownParentProfile()) || parentProfileVisitPending(ownParentProfile()))) $('.profile-required-alert')?.scrollIntoView({behavior:'smooth',block:'start'}) })
   $$('[data-toast]').forEach((button) => button.onclick = () => toast(button.dataset.toast))
   $('[data-menu]')?.addEventListener('click', () => $('.sidebar').classList.toggle('open'))
   $$('[data-thread]').forEach((button) => button.onclick = () => { S.thread = button.dataset.thread; render() })
@@ -4066,7 +4067,10 @@ async function handleParentProfileSubmit(event) {
     resetParentAvatarDraft()
     S.page = wasIncomplete ? 'home' : 'parent-profile'
     render()
-    toast('家长资料已保存')
+    if(parentProfileVisitPending(ownParentProfile())) {
+      toast('资料已保存，请点击金色“点击此处继续使用”按钮')
+      $('#profile-continue-section')?.scrollIntoView({behavior:'smooth',block:'center'})
+    } else toast('家长资料已保存')
   } catch (error) { toast(error.message || '资料保存失败'); submit.disabled = false }
   finally { S.parentProfileSaving = false }
 }
