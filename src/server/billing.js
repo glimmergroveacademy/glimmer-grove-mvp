@@ -23,10 +23,10 @@ export async function sharedInvoiceAccess(db, invoiceId, userId) {
 }
 
 export function invoiceAmountDue(invoice, userId, applicationStatus, verifiedAccess = false) {
-  if (!invoice || (invoice.parent_id !== userId && !verifiedAccess)) throw new Error('Invoice unavailable')
+  if (!invoice || !verifiedAccess) throw new Error('Invoice unavailable or no published payment version')
   if (!['unpaid', 'partial'].includes(invoice.status)) throw new Error('Invoice is not payable')
   const historicBalance=verifiedAccess && applicationStatus==='withdrawn' && (invoice.generation_key || invoice.applications?.dropped_at)
-  if (invoice.application_id && !['payment_open', 'invoiced', 'paid', 'enrolled'].includes(applicationStatus) && !historicBalance) throw new Error('Payment is not open')
+  if (invoice.application_id && !['accepted','payment_open', 'invoiced', 'paid', 'enrolled'].includes(applicationStatus) && !historicBalance) throw new Error('Application is not approved')
   const amount = invoice.total_cents - invoice.paid_cents
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invoice has no amount due')
   return amount

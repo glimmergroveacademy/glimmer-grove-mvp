@@ -1,6 +1,6 @@
 const grades={PreK:'学前班','Pre-K':'学前班',K:'幼儿园',Kindergarten:'幼儿园',Kindergarden:'幼儿园','Grade 1':'一年级','Grade 2':'二年级','Grade 3':'三年级','Grade 4':'四年级','Grade 5':'五年级'}
 export const gradeLabel=value=>grades[value] || value || ''
-const statuses={open:'开放报名',closed:'已关闭',deleted:'已删除',submitted:'已提交',under_review:'审核中',accepted:'已通过',waitlisted:'候补',declined:'未通过',withdrawn:'已撤回',payment_open:'已开放付款',invoiced:'已生成账单',paid:'已付清',enrolled:'已入班',pending:'待处理',approved:'已批准',active:'进行中',completed:'已完成',draft:'草稿',partial:'部分付款',unpaid:'待付款',void:'已作废',cancelled:'已取消',future:'未开始',archived:'已归档'}
+const statuses={open:'开放报名',closed:'已关闭',deleted:'已删除',submitted:'已提交',under_review:'审核中',accepted:'已通过',waitlisted:'候补',declined:'未通过',withdrawn:'已撤回',payment_open:'已通过',invoiced:'已生成账单',paid:'已付清',enrolled:'已入班',pending:'待处理',approved:'已批准',active:'进行中',completed:'已完成',draft:'草稿',partial:'部分付款',unpaid:'待付款',void:'已作废',cancelled:'已取消',future:'未开始',archived:'已归档'}
 export const statusLabel=value=>statuses[value] || value || ''
 export const seatLabel=value=>({carseat:'儿童安全座椅',booster:'增高座椅',no_need:'无需安全座椅'})[value] || value || ''
 export const paymentMethodLabel=value=>({manual:'人工确认',quickpay:'Zelle',stripe:'Stripe 银行卡支付',cash:'现金',check:'支票',zelle:'Zelle'})[value] || value || ''

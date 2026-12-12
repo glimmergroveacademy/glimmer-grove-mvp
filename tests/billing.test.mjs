@@ -11,7 +11,9 @@ test('Payment server rejects deleted course invoices and fails closed on lookup 
   await assert.rejects(assertInvoiceCoursesActive(mock({error:{message:'offline'}}),invoice), /无法核验/)
 })
 test('Checkout uses the remaining invoice balance', () => {
-  assert.equal(invoiceAmountDue(invoice, 'parent-1', 'enrolled'), 30000)
+  assert.equal(invoiceAmountDue(invoice, 'parent-1', 'enrolled',true), 30000)
+  assert.equal(invoiceAmountDue(invoice, 'parent-1', 'accepted',true), 30000)
+  assert.throws(()=>invoiceAmountDue(invoice,'parent-1','accepted',false),/published payment version/)
 })
 
 test('Combined checkout validates every linked course, including non-primary applications',async()=>{
@@ -27,14 +29,14 @@ test('Another family cannot pay or inspect an invoice', () => {
 })
 test('Review, withdrawn, void and paid invoices cannot open Checkout', () => {
   for (const state of ['submitted', 'under_review', 'withdrawn', 'waitlisted']) {
-    assert.throws(() => invoiceAmountDue(invoice, 'parent-1', state), /not open/)
+    assert.throws(() => invoiceAmountDue(invoice, 'parent-1', state,true), /not approved/)
   }
   for (const state of ['paid', 'void', 'draft']) {
-    assert.throws(() => invoiceAmountDue({ ...invoice, status: state }, 'parent-1', 'enrolled'), /not payable/)
+    assert.throws(() => invoiceAmountDue({ ...invoice, status: state }, 'parent-1', 'enrolled',true), /not payable/)
   }
 })
 test('Negative and fractional cent balances are rejected', () => {
-  for (const total of [100, 12000, 42000.5, NaN]) assert.throws(() => invoiceAmountDue({ ...invoice, total_cents: total }, 'parent-1', 'enrolled'))
+  for (const total of [100, 12000, 42000.5, NaN]) assert.throws(() => invoiceAmountDue({ ...invoice, total_cents: total }, 'parent-1', 'enrolled',true))
 })
 test('Server verifies bearer token with Supabase Auth', async () => {
   let calls = 0

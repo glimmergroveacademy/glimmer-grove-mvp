@@ -67,6 +67,10 @@ export async function loadPortalData({ role, userId } = {}) {
     request.payment_state = transportPayments.data?.[request.id] ?? null
   })
   if (role === 'admin') {
+    const privateNotes=await supabase.from('student_admin_notes').select('student_id,notes')
+    if(privateNotes.error) throw new Error('管理员专用备注暂时无法读取，请刷新重试。')
+    const notesByStudent=new Map((privateNotes.data || []).map(row=>[row.student_id,row.notes]))
+    data.students.forEach(student=>{student.adminNotes=notesByStudent.get(student.id) || ''})
     const invitations=await supabase.rpc('admin_school_parent_invitations')
     data.schoolParentInvitations=invitations.data || []
     data.schoolParentInvitationError=invitations.error ? '注册邀请暂时无法读取，请刷新后重试。' : ''
@@ -192,6 +196,11 @@ export async function saveTransportRequest({ studentId, scheduleNote = '', seatR
   })
   if (error) throw error
   return data
+}
+
+export async function saveStudentAdminNotes(studentId,notes) {
+  const {error}=await (await getSupabase()).from('student_admin_notes').upsert({student_id:studentId,notes,updated_at:new Date().toISOString()},{onConflict:'student_id'})
+  if(error) throw error
 }
 
 export async function loadStudentProfileStamps(studentId,beforeId=null) {
