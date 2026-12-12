@@ -1,6 +1,7 @@
 import {coursePricing} from './coursePricing.js'
 import {transportPricing} from './transportPricing.js'
 import {invoiceEnglishText} from './invoiceLanguage.js'
+import {trialPending} from './courseTrials.js'
 
 export function chicagoMonth(date=new Date(),offset=0) {
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit'}).formatToParts(date)
@@ -30,7 +31,7 @@ export function monthlyRenewalGroups({applications=[],transports=[],students=[],
      description:invoiceEnglishText(description),amount_cents:Math.round(amount*100),original_amount_cents:Math.round(amount*100),billing_period:month,editable:true})
  }
  for(const app of applications) {
-   if(app.droppedAt || app.supersededAt || !['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status) || !recurring('application',app.id,'tuition'))continue
+   if(trialPending(app) || app.droppedAt || app.supersededAt || !['accepted','payment_open','invoiced','paid','enrolled'].includes(app.status) || !recurring('application',app.id,'tuition'))continue
    for(const courseId of app.courseIds || []) {
      const course=courses.find(c=>c.id===courseId),term=terms.find(t=>t.id===app.termId)
      if(!course || course.deletedAt || course.status==='deleted' || (course.cat || course.category)?.toLowerCase()==='camp')continue

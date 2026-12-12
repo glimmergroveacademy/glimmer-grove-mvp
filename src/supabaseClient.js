@@ -368,6 +368,7 @@ export async function saveCourse(course) {
     term_id: termId,
     title: course.title,
     category: course.category,
+    allow_trial: course.allowTrial===true,
     eligible_grades: course.eligibleGrades || [],
     teacher_id: teacher.data?.id || null,
     teacher_name: teacher.data?.full_name || course.teacherName || 'TBD',
@@ -756,14 +757,20 @@ export async function loadParentRequestHistory(studentIds,beforeId=null) {
   return {records:(data || []).slice(0,50),hasMore:(data || []).length>50}
 }
 
-export async function submitParentApplication({ user, student, course, note, includeBookFee, includeMaterialFee, includeClothingFee }) {
+export async function submitParentApplication({ user, student, course, note, includeBookFee, includeMaterialFee, includeClothingFee, isTrial=false }) {
   if (course.deletedAt || course.deleted_at || course.status === 'deleted') throw new Error('课程已删除，无法申请')
   const supabase = await getSupabase()
   await ensureParentProfile({ user, fullName: user.user_metadata?.full_name, phone: user.user_metadata?.phone })
   const {data,error}=await supabase.rpc('submit_parent_course_application',{
-    p_student_id:student.id,p_course_id:course.id,p_parent_note:note || '',p_include_book_fee:Boolean(includeBookFee),p_include_material_fee:Boolean(includeMaterialFee),p_include_clothing_fee:Boolean(includeClothingFee)
+    p_student_id:student.id,p_course_id:course.id,p_parent_note:note || '',p_include_book_fee:Boolean(includeBookFee),p_include_material_fee:Boolean(includeMaterialFee),p_include_clothing_fee:Boolean(includeClothingFee),p_is_trial:isTrial===true
   })
   if(error) throw error
+  return data
+}
+
+export async function resolveParentTrialApplication(application,decision) {
+  const {data,error}=await (await getSupabase()).rpc('resolve_parent_trial_application',{p_application_id:application.id,p_decision:decision,p_expected_updated_at:application.updatedAt || null})
+  if(error)throw error
   return data
 }
 

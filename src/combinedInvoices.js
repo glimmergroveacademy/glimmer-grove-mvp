@@ -1,4 +1,5 @@
 import {courseFees} from './courseFees.js'
+import {trialPending} from './courseTrials.js'
 import { coursePricing } from './coursePricing.js'
 import { transportPricing } from './transportPricing.js'
 import { invoiceEnglishText,validateInvoiceEnglish } from './invoiceLanguage.js'
@@ -43,6 +44,7 @@ export function combinedInvoiceTotal(draft,adjustments={},excludedKeys=[],extraL
 }
 
 export function demoCombinedInvoiceDraft(group,{student,parent,term,courses,invoices,plan='preferred',month}) {
+  if(group.apps.some(trialPending))throw new Error('试课申请暂不开票，请等待家长确认注册并重新审核通过')
   const lines=[]
   const add=(kind,id,component,period,description,amount,editable)=>lines.push({
     key:[kind,id,component,period].join(':'),source_kind:kind,source_id:id,component,period_key:period,

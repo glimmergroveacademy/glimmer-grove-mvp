@@ -1,4 +1,5 @@
 import {chineseCourseLevel,chineseLevelLabel,studentChineseLevels,filterStudentGroups} from './src/studentManagementFilters.js'
+import {trialPending,trialDecisionDate,trialRegistrationAvailable,trialApplicationLabel} from './src/courseTrials.js'
 import {paidCourseRegistrations,paidTransportStudentIds} from './src/registeredStudents.js'
 import {studentMonthInvoiceNumber,invoiceNumberLabel,invoiceNumberMonth} from './src/invoiceNumbers.js'
 import {studentTimetable,timetableStates} from './src/studentTimetable.js'
@@ -76,6 +77,7 @@ import {
   sendCourseMessage,
   sendPortalMessage,
   submitParentApplication,
+  resolveParentTrialApplication,
   changeStudentCourseAsAdmin,
   updateTransportRequestStatus,
   cancelTransportSeat,
@@ -156,6 +158,7 @@ const S = {
     courses: { name: '', grade: '', sort: 'default' },
     camp: { name: '', grade: '', sort: 'default' }
   },
+  enrollmentPages: {courses:0,camp:0},
   transportStudentId: '',
   transportSubmitting: false,
   transportFeedback: '',
@@ -552,7 +555,7 @@ const parentMonthlyBillingRows = () => parentApplications()
     const detail = invoice ? `${invoice.id} · ${invoicePeriodLabel(invoice)}` : '学校生成月度账单后会显示付款入口'
     return `<div class="monthly-billing-row"><div><strong>${app.student}</strong><span>${detail}</span></div><div><b>${usd(balance)}</b><i class="status ${klass}">${label}</i></div></div>`
   })
-const appReadyForBilling = (app) => ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app) && !app.courseIds.some((id) => courseIsDeleted(courseById(id)))
+const appReadyForBilling = (app) => !trialPending(app) && ['accepted', 'payment_open'].includes(app.status) && !invoiceForApplication(app) && !app.courseIds.some((id) => courseIsDeleted(courseById(id)))
 const transportReadyForBilling = (request) => !request.supersededAt && !isDeletedChild(request.studentId) && ['approved', 'active'].includes(request.status) && !transportInvoiceForRequest(request)
 const preferredBillingPlan = (app) => applicationPaymentPreference(app) === '按月支付' && applicationAllowsMonthly(app) ? 'monthly' : 'semester'
 const appInvoiceItems = (app, plan = preferredBillingPlan(app)) => {
@@ -630,15 +633,17 @@ const adminStatusLabel = (app) => {
   if(app.droppedAt) return ['已退课','pending']
   const [label, labelClass] = adminAppLabel(app.status)
   const plan = ['accepted','payment_open', 'invoiced', 'paid'].includes(app.status) ? paymentPlanLabel(app) : ''
-  return [`${label}${plan ? `(${plan})` : ''}`, labelClass]
+  return [`${label}${plan ? `(${plan})` : ''}${app.isTrial?' · '+trialApplicationLabel(app):''}`, labelClass]
 }
-const canParentPay = (app) => applicationPaymentEnabled(app,invoiceForApplication(app),S.invoiceVersions) && canPayChild(app.studentId) && !isDeletedChild(app.studentId) && !applicationHasDeletedCourse(app)
+const canParentPay = (app) => !trialPending(app) && applicationPaymentEnabled(app,invoiceForApplication(app),S.invoiceVersions) && canPayChild(app.studentId) && !isDeletedChild(app.studentId) && !applicationHasDeletedCourse(app)
 const parentSchoolStatus = (app) => {
   if(app.status!=='withdrawn' && invoicePaidForApplication(app)) return '付款已完成'
   if(canParentPay(app))return '待付款'
   return parentAppLabel(app.status,app.droppedAt)[0]
 }
 const parentApplicationNote = (app) => {
+  if(trialPending(app) && app.status==='accepted')return '试课已通过，暂不为这门课程开票。学期开始满两周后，请选择确认注册或退课；确认注册后仍需学校重新审核。'
+  if(app.trialConfirmedAt && app.status==='submitted')return '已确认注册，正在等待学校重新审核；审核通过后由学校安排账单。'
   if(app.droppedAt) return '学校已办理退课，原申请、报名和账单历史已保留。'
   if (app.status==='withdrawn') return '此申请已撤回，历史记录已保留。'
   if (isDeletedChild(app.studentId)) return '孩子档案已移除，此申请仅供查看历史记录。'
@@ -654,6 +659,10 @@ const parentApplicationNote = (app) => {
   return '申请已提交。学校会在有更新时通知你。'
 }
 const parentNextAction = (app) => {
+  if(trialPending(app) && app.status==='accepted') {
+    const term=S.terms.find(term=>term.id===app.termId)
+    return trialRegistrationAvailable(app,term)?'请选择确认注册或退课':`${trialDecisionDate(term) || '学期开始满两周后'}可确认注册；目前暂不开票`
+  }
   if(app.droppedAt) return '已退课；如需再次报名，可重新提交申请。'
   if (app.status==='withdrawn') return '如需报名，可重新提交申请。'
   if (isDeletedChild(app.studentId)) return '孩子档案已移除，相关操作已关闭。'
@@ -676,6 +685,12 @@ const activeApplicationForStudentTerm = (studentId, termId = activeTerm()?.id, c
   && !['withdrawn', 'declined', 'enrolled'].includes(app.status)
 ))
 const parentProgress = (app) => {
+  if(trialPending(app) && app.status==='accepted')return [
+    {label:'提交试课申请',state:'done',note:'已完成'},
+    {label:'学校试课审核',state:'done',note:'已通过'},
+    {label:'家长确认注册',state:'current',note:'满两周后确认注册或退课'},
+    {label:'正式申请复审',state:'locked',note:'复审通过后安排账单'}
+  ]
   const status = app?.status==='enrolled' ? 'enrolled' : app?.status!=='withdrawn' && invoicePaidForApplication(app) ? 'paid' : app?.status
   const order = ['submitted', 'accepted', 'payment_open', 'paid']
   const normalized = status === 'enrolled' ? 'paid' : status === 'invoiced' ? 'payment_open' : status
@@ -972,6 +987,7 @@ function mapRemoteCourse(course) {
     location: course.location || '',
     status: courseStatus(course),
     capacity: course.capacity ?? 12,
+    allowTrial: course.allow_trial===true,
     time: time || '时间待定',
     term,
     billingMonths: Number(course.terms?.billing_months || course.billing_months || 4.5),
@@ -1002,6 +1018,8 @@ function mapRemoteApplication(app) {
     grade: normalizeGradeLabel(student.grade),
     courseIds: choices.length ? choices.map((choice) => choice.course_id) : [],
     status: app.status,
+    isTrial: app.is_trial===true,
+    trialConfirmedAt: app.trial_confirmed_at || null,
     updatedAt: app.updated_at,
     decidedAt: app.decided_at || null,
     droppedAt: app.dropped_at || null,
@@ -1517,13 +1535,14 @@ function compactApplicationCard(app) {
   const courseNames=app.courseIds.map(id=>courseDisplayTitle(courseById(id))).filter(Boolean).join('、')
   return `<article class="application-card compact-application-card" data-course-application="${escapeHtml(app.id)}">
     <span class="status ${labelClass}">${label}</span>
+    ${app.isTrial?`<span class="pill">${escapeHtml(trialApplicationLabel(app))}</span>`:''}
     <h4 class="compact-application-title">${escapeHtml(courseNames || '未选择课程')}</h4>
     <p class="item-meta">付款偏好：${escapeHtml(applicationPaymentPreference(app) || '未选择')}</p>
     <p class="application-next">${escapeHtml(parentNextAction(app))}</p>
     <details class="compact-application-details"><summary>查看详情</summary><p class="item-meta">${escapeHtml(parentApplicationNote(app))}</p>${app.droppedAt ? '<p class="tiny">账单和付款记录可在“账单”中查看，退款请联系学校。</p>' : progressTimeline(parentProgress(app))}</details>
     <div class="application-card-actions">
       ${invoice && canParentPay(app) ? `<button class="button primary" data-pay="${escapeHtml(invoice.id)}">查看付款说明</button>` : ''}
-      <button class="button secondary" data-parent-withdraw="course:${escapeHtml(app.id)}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.droppedAt ? '已退课' : app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>
+      ${trialPending(app) && app.status==='accepted' ? canEditChild(app.studentId)?`<button class="button primary" data-trial-decision="register" data-trial-application="${escapeHtml(app.id)}" ${trialRegistrationAvailable(app,S.terms.find(t=>t.id===app.termId))?'':'disabled'}>确认注册</button><button class="button secondary" data-trial-decision="withdraw" data-trial-application="${escapeHtml(app.id)}">退课</button>`:'<span class="muted tiny">需由可管理报名的家长确认注册或退课。</span>' : `<button class="button secondary" data-parent-withdraw="course:${escapeHtml(app.id)}" ${app.status==='withdrawn' ? 'disabled' : ''}>${app.droppedAt ? '已退课' : app.status==='withdrawn' ? '已撤回' : '撤回申请'}</button>`}
       ${app.status==='withdrawn' && canEditChild(app.studentId) && (parentPageEnabled('camp') || !app.courseIds.some(id=>isCamp(courseById(id)))) ? `<button class="button primary" data-parent-resubmit="course:${escapeHtml(app.id)}">重新申请</button>` : ''}
     </div>
   </article>`
@@ -1626,7 +1645,7 @@ function courseEnrollmentSummary(courseList) {
     const accepted = courseApps.filter((app) => ['accepted', 'payment_open', 'invoiced', 'paid', 'enrolled'].includes(app.status)).length
     const enrolled = courseCapacity(group.course,S.applications,S.enrollments).enrolled
     const status = courseStatus(group.course)
-    return [escapeHtml(group.subject), group.grades.slice().sort(compareGrades).map(gradeLabel).join(' / ') || '所有年级', String(courseApps.length), String(pending), String(accepted), String(enrolled), `<span class="status ${status === 'deleted' ? 'deleted' : status === 'open' ? 'paid' : 'pending'}">${escapeHtml(statusLabel(status))}</span>`]
+    return [`<button type="button" class="text-button" data-course-roster="${escapeHtml(group.course.id)}">${escapeHtml(group.subject)}</button>`, group.grades.slice().sort(compareGrades).map(gradeLabel).join(' / ') || '所有年级', String(courseApps.length), String(pending), String(accepted), String(enrolled), `<span class="status ${status === 'deleted' ? 'deleted' : status === 'open' ? 'paid' : 'pending'}">${escapeHtml(statusLabel(status))}</span>`, `<button class="button secondary compact-action" type="button" data-course-roster="${escapeHtml(group.course.id)}">查看名单</button>`]
   })
   const grades = gradeLabels
   return `<section class="card table-card" id="course-enrollment-summary"><div class="section-title"><div><h2>${S.page === 'camp' ? '营队人数' : '课程人数'}</h2><p>人数为课程总人数；年级按适用学生年级筛选。</p></div></div>
@@ -1634,7 +1653,7 @@ function courseEnrollmentSummary(courseList) {
       <label class="field-label">课程名称<input class="field-input" id="enrollment-name-filter" value="${escapeHtml(filters.name)}" placeholder="搜索课程名称..."></label>
       <label class="field-label">适用学生年级<select class="field-input" id="enrollment-grade-filter"><option value="">所有年级</option>${grades.map((grade) => `<option value="${grade}" ${filters.grade === grade ? 'selected' : ''}>${gradeLabel(grade)}</option>`).join('')}</select></label>
       <label class="field-label">排序<select class="field-input" id="enrollment-sort">${[['default', '默认顺序'], ['name-asc', '课程名称：升序'], ['name-desc', '课程名称：降序'], ['grade-asc', '年级：从低到高'], ['grade-desc', '年级：从高到低']].map(([value, label]) => `<option value="${value}" ${filters.sort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-    </div>${table(rows, ['课程名称', '适用学生年级', '总申请', '待处理', '通过', '正式报名', '状态'], courseList.map((course) => course.id))}<p class="muted" id="enrollment-filter-empty" hidden>没有符合筛选条件的记录。</p></section>`
+    </div>${table(rows, ['课程名称', '适用学生年级', '总申请', '待处理', '通过', '正式报名', '状态', '学生清单'], courseList.map((course) => course.id))}<p class="muted" id="enrollment-filter-empty" hidden>没有符合筛选条件的记录。</p><div class="admin-recent-pagination"><button type="button" class="button secondary" data-enrollment-page="previous">上一页</button><span id="enrollment-page-summary"></span><button type="button" class="button secondary" data-enrollment-page="next">下一页</button></div></section>`
 }
 
 function compareGrades(left, right) {
@@ -1647,15 +1666,30 @@ function filterEnrollmentSummary() {
   const filters = S.enrollmentFilters[catalogKey()]
   const rows = Array.from(section.querySelectorAll('tbody tr'))
   const nameOf = (row) => row.cells[0].textContent
-  const gradeOf = (row) => row.cells[1].textContent
   const comparator = createCourseComparator(courses, { sort: filters.sort, titleOf: courseDisplayTitle, gradesOf: courseEligibleGrades })
   rows.sort((left, right) => comparator(courseById(left.dataset.courseId), courseById(right.dataset.courseId)))
-  rows.forEach((row) => {
-    const grades = gradeOf(row).split(' / ')
-    row.hidden = !nameOf(row).toLowerCase().includes(filters.name.trim().toLowerCase()) || Boolean(filters.grade && !grades.includes('所有年级') && !grades.includes(filters.grade))
-    section.querySelector('tbody').append(row)
-  })
-  $('#enrollment-filter-empty').hidden = rows.some((row) => !row.hidden)
+  const matches=rows.filter(row=>nameOf(row).toLowerCase().includes(filters.name.trim().toLowerCase()) && (!filters.grade || !courseEligibleGrades(courseById(row.dataset.courseId)).length || courseEligibleGrades(courseById(row.dataset.courseId)).includes(filters.grade)))
+  const pages=Math.max(1,Math.ceil(matches.length/10)),page=Math.max(0,Math.min(S.enrollmentPages[catalogKey()] || 0,pages-1))
+  S.enrollmentPages[catalogKey()]=page
+  const visible=new Set(matches.slice(page*10,page*10+10))
+  rows.forEach(row=>{row.hidden=!visible.has(row);section.querySelector('tbody').append(row)})
+  $('#enrollment-filter-empty').hidden=matches.length>0
+  $('#enrollment-page-summary').textContent=`第 ${page+1} / ${pages} 页 · 共 ${matches.length} 门 · 每页最多 10 门课程`
+  $('[data-enrollment-page="previous"]').disabled=page===0
+  $('[data-enrollment-page="next"]').disabled=page>=pages-1
+}
+
+function showCourseStudentList(courseId) {
+  if(S.role!=='admin')return
+  const course=courseById(courseId)
+  if(!course)return
+  const people=new Map()
+  S.applications.filter(app=>app.courseIds.includes(courseId) && !app.supersededAt && (!course.termId || app.termId===course.termId)).forEach(app=>people.set(app.studentId,{student:S.students.find(s=>s.id===app.studentId),app,name:app.student}))
+  S.enrollments.filter(e=>e.courseId===courseId && e.status==='active' && (!course.termId || e.termId===course.termId)).forEach(e=>{if(!people.has(e.studentId))people.set(e.studentId,{student:S.students.find(s=>s.id===e.studentId),name:e.student,enrolled:true})})
+  const rows=[...people.entries()].sort(([,a],[,b])=>(a.student?.name || a.name || '').localeCompare(b.student?.name || b.name || '')).map(([id,{student,app,name,enrolled}])=>[adminStudentLink(id,student?.name || name || '姓名待填写'),escapeHtml(gradeLabel(student?.grade || app?.grade)),escapeHtml(student?.deletedAt?'档案已移除':enrolled?'已入班':adminStatusLabel(app)[0]),escapeHtml(app?.isTrial?trialApplicationLabel(app):'正式申请')])
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-layer" id="modal"><div class="modal"><div class="modal-head"><div><h2>${escapeHtml(courseDisplayTitle(course))} · 学生清单</h2><p class="muted">${people.size} 位学生 · 同一学期 · 含当前申请和正式报名</p></div><button class="icon-button" data-close>×</button></div><div class="modal-content">${rows.length?table(rows,['学生','学生年级','申请状态','申请类型']):'<p class="muted">这门课程暂无学生。</p>'}</div></div></div>`)
+  modalBind()
+  $$('#modal [data-admin-student-open]').forEach(button=>button.onclick=()=>{const id=button.dataset.adminStudentOpen;$('#modal')?.remove();openAdminStudent(id)})
 }
 
 function courseCard(course) {
@@ -2419,7 +2453,7 @@ function parentRequestHistoryPanel() {
   const rows=S.requestHistoryRecords.map(event=>{
     const item=event.snapshot || {},courseList=item.courses || []
     const kind=event.request_kind==='transport' ? '校车' : courseList.length && courseList.every(course=>course.category==='Camp') ? '营队' : '课程'
-    const action=({submitted:'提交申请',withdrawn:'撤回申请',replaced:'原申请存档',baseline:'上线前记录',seat_cancelled:'学校取消座位',course_dropped:'学校办理退课'})[event.event_type] || event.event_type
+    const action=({submitted:'提交申请',withdrawn:'撤回申请',replaced:'原申请存档',baseline:'上线前记录',seat_cancelled:'学校取消座位',course_dropped:'学校办理退课',trial_registered:'试课后确认注册'})[event.event_type] || event.event_type
     const content=event.request_kind==='transport' ? item.school : courseList.map(course=>course.title).join('、')
     return [escapeHtml(formatStudentStampTime(event.occurred_at)),escapeHtml(item.student || S.students.find(child=>child.id===event.student_id)?.name || '孩子档案'),escapeHtml(item.term || S.terms.find(term=>term.id===event.term_id)?.name || ''),kind,action,`${escapeHtml(content || '未记录课程信息')}<br><small>${escapeHtml(event.request_kind==='transport' ? item.status==='cancelled' && item.cancelled_after_payment ? '付款后取消' : transportStatusLabel(item.status) : parentAppLabel(item.status,item.dropped_at)[0])}</small>${item.note ? `<details><summary>申请备注</summary><p class="request-history-note">${escapeHtml(item.note)}</p></details>` : ''}`]
   })
@@ -2699,6 +2733,7 @@ function courseModal(course = {}) {
       <fieldset class="grade-choices"><legend>星期（可多选，至少选择一天）</legend>${weekdayLabels.map((day) => `<label><input type="checkbox" name="course-weekday" value="${day}" ${parseWeekdays(course.weekday).includes(day) ? 'checked' : ''}> ${day}</label>`).join('')}</fieldset>
       <div class="form-grid"><label>开始时间<input class="field-input" id="course-starts" type="time" value="${course.startsAt || ''}"></label><label>结束时间<input class="field-input" id="course-ends" type="time" value="${course.endsAt || ''}"></label></div>
       <div class="form-grid"><label>课程总名额（必填）<input class="field-input" id="course-capacity" type="number" min="1" max="2147483647" step="1" required value="${course.capacity ?? 12}"></label><label>状态<select class="field-input" id="course-status"><option value="open" ${courseStatus(course) === 'open' ? 'selected' : ''}>开放报名</option><option value="closed" ${courseStatus(course) === 'closed' ? 'selected' : ''}>已关闭</option></select></label></div>
+      ${!camp ? `<label class="checkbox-label"><input type="checkbox" id="course-allow-trial" ${course.allowTrial?'checked':''}>允许试课</label>` : ''}
       <div class="form-grid"><label>学费/每学期（必填）<input class="field-input" id="course-tuition" type="number" min="0" step="0.01" required value="${pricing.semester}"></label><label>学费/每月（选填）<input class="field-input" id="course-monthly-tuition" type="number" min="0" step="0.01" value="${pricing.monthly ?? ''}" placeholder="留空则仅支持整学期付款"></label></div>
       <div class="course-fees-grid">${courseFeeTypes.map(({key,label})=>`<label>${label}<input class="field-input" id="course-${key}-fee" type="number" min="0" step="0.01" value="${course[key+'Fee'] || 0}"><select class="field-input" id="course-${key}-fee-required" aria-label="${label}购买要求"><option value="false" ${!course[key+'FeeRequired']?'selected':''}>可选购买</option><option value="true" ${course[key+'FeeRequired']?'selected':''}>必须购买</option></select></label>`).join('')}</div>
       <label>地点<input class="field-input" id="course-location" value="${course.location || ''}" placeholder="教室 / 校区"></label>
@@ -2753,6 +2788,7 @@ function copyCourseToForm(courseId) {
   const grades = courseEligibleGrades(course)
   $$('[name="eligible-grade"]').forEach((input) => { input.checked = grades.includes(input.value) })
   const days = parseWeekdays(course.weekday)
+  if($('#course-allow-trial')) $('#course-allow-trial').checked=course.allowTrial===true
   $$('[name="course-weekday"]').forEach((input) => { input.checked = days.includes(input.value) })
   toast('课程信息已复制，可修改后保存为新课程')
 }
@@ -3134,6 +3170,7 @@ document.addEventListener('click', (event) => {
 }, true)
 
 function bind() {
+  $$('[data-trial-decision]').forEach(button=>button.onclick=()=>resolveTrialDecision(button))
   bindAdminOverviewDimensions()
   $$('[data-recent-application-page]').forEach(button=>button.onclick=()=>{S.adminRecentApplicationPage=Number(button.dataset.recentApplicationPage);render()})
   $('#find-profile-continue')?.addEventListener('click',()=>$('#profile-continue-section')?.scrollIntoView({behavior:'smooth',block:'center'}))
@@ -3366,10 +3403,13 @@ function bind() {
   summaryControls.forEach(([id, key, eventName]) => {
     $(`#${id}`)?.addEventListener(eventName, (event) => {
       S.enrollmentFilters[catalogKey()][key] = event.target.value
+      S.enrollmentPages[catalogKey()]=0
       filterEnrollmentSummary()
     })
   })
   filterEnrollmentSummary()
+  $$('[data-enrollment-page]').forEach(button=>button.onclick=()=>{S.enrollmentPages[catalogKey()]+=(button.dataset.enrollmentPage==='next'?1:-1);filterEnrollmentSummary()})
+  $$('[data-course-roster]').forEach(button=>button.onclick=()=>showCourseStudentList(button.dataset.courseRoster))
   $$('[data-apply]').forEach((button) => button.onclick = () => {
     if(isCamp(courseById(button.dataset.apply)) && !parentPageEnabled('camp'))return
     if (!requireParentProfileForAction()) return
@@ -3848,6 +3888,7 @@ async function handleCourseSubmit(event) {
       startsAt: $('#course-starts')?.value || '',
       endsAt: $('#course-ends')?.value || '',
       capacity: $('#course-capacity')?.value,
+      allowTrial: $('#course-allow-trial')?.checked===true,
       status: $('#course-status')?.value,
       tuition: $('#course-tuition')?.value,
       monthlyTuition: $('#course-monthly-tuition')?.value,
@@ -3889,6 +3930,7 @@ async function handleCourseSubmit(event) {
         semesterTuition: pricing.semester,
         monthlyTuition: pricing.monthly,
         capacity: Number(coursePayload.capacity || 12),
+        allowTrial: coursePayload.allowTrial,
         status: coursePayload.status,
         color: courseVisual({ cat: coursePayload.category }).color,
         icon: courseVisual({ cat: coursePayload.category }).icon,
@@ -5253,9 +5295,10 @@ function modalBind(course) {
       const preferenceOptions = courseAllowsMonthly(course)
         ? '<option value="一次性付清">一次性付清</option><option value="按月支付">按月支付</option>'
         : '<option value="一次性付清">一次性付清</option>'
-      $('#flow').innerHTML = `<h3>申请信息</h3><div class="order-box">${priceInfo}</div>${bookChoice}<label class="field-label">付款偏好</label><select class="field-input" id="payment-preference" required>${preferenceOptions}</select><label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="可填写学习背景或其他需要学校了解的信息（选填）"></textarea>`
+      $('#flow').innerHTML = `<h3>申请信息</h3><div class="order-box">${priceInfo}</div>${course.allowTrial && !isCamp(course) ? '<div class="order-box"><label class="checkbox-label"><input type="checkbox" id="parent-request-trial">申请试课</label><p class="tiny">试课申请仍需学校审核。试课期间暂不为这门课程开账单，确认继续就读后由学校安排开票。</p></div>' : ''}${bookChoice}<label class="field-label">付款偏好</label><select class="field-input" id="payment-preference" required>${preferenceOptions}</select><label class="field-label">家长备注</label><textarea id="parent-note" class="demo-textarea" placeholder="可填写学习背景或其他需要学校了解的信息（选填）"></textarea>`
     } else if (step === 3) {
       draft.busService = false
+      draft.isTrial = course.allowTrial===true && !isCamp(course) && $('#parent-request-trial')?.checked===true
       Object.assign(draft,readCourseFeeCheckboxes(course,'parent-fee'))
       draft.paymentPreference = $('#payment-preference')?.value || '一次性付清'
       draft.note = [`付款偏好：${draft.paymentPreference}`, $('#parent-note')?.value.trim() || '家长已提交申请，等待学校确认。'].filter(Boolean).join('\n')
@@ -5263,7 +5306,7 @@ function modalBind(course) {
       const confirmPrice = courseAllowsMonthly(course)
         ? `${usd(courseSemesterTuition(course, months))} / 学期；${usd(courseMonthlyTuition(course))} / 月`
         : `${usd(courseSemesterTuition(course, months))} / 学期`
-      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>申请</b></div><div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div>${courseFees(course).filter(fee=>draft['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']).map(fee=>`<div><span>${fee.label}</span><b>${usd(fee.amount)}</b></div>`).join('')}<div><span>付款</span><b>暂不开放</b></div><hr><p class="tiny">提交后学校会处理申请。学校审核通过并公开用于付款的账单后，即可查看账单和 Zelle/Stripe 付款信息。</p></div>`
+      $('#flow').innerHTML = `<div class="order-box"><h3>提交前确认</h3><div><span>${courseDisplayTitle(course)}</span><b>${draft.isTrial?'申请试课':'申请'}</b></div><div><span>价格</span><b>${confirmPrice}</b></div><div><span>付款偏好</span><b>${draft.paymentPreference}</b></div>${courseFees(course).filter(fee=>draft['include'+fee.key[0].toUpperCase()+fee.key.slice(1)+'Fee']).map(fee=>`<div><span>${fee.label}</span><b>${usd(fee.amount)}</b></div>`).join('')}<div><span>付款</span><b>${draft.isTrial?'试课期间暂不开票':'暂未开票'}</b></div><hr><p class="tiny">${draft.isTrial?'学校审核试课申请后安排试课，确认继续就读后再安排这门课的账单。':'提交后学校会处理申请。学校审核通过并公开用于付款的账单后，即可查看账单和 Zelle/Stripe 付款信息。'}</p></div>`
       $('#next').textContent = '提交申请'
     } else {
       try {
@@ -5278,6 +5321,7 @@ function modalBind(course) {
             student: draft.student,
             course,
             note: draft.note,
+            isTrial: draft.isTrial,
             busService: draft.busService,
             ...Object.fromEntries(courseFeeTypes.map(({key})=>['include'+key[0].toUpperCase()+key.slice(1)+'Fee',draft['include'+key[0].toUpperCase()+key.slice(1)+'Fee']]))
           })
@@ -5289,6 +5333,7 @@ function modalBind(course) {
             if (!existingApp.courseIds.includes(course.id)) existingApp.courseIds.push(course.id)
             existingApp.status = ['payment_open', 'invoiced'].includes(existingApp.status) ? 'submitted' : existingApp.status
             Object.assign(existingApp,readFeeSelection(draft))
+            existingApp.isTrial=draft.isTrial
             existingApp.paymentOpen = false
             existingApp.paymentPreference = draft.paymentPreference || existingApp.paymentPreference
             existingApp.notes = [existingApp.notes, draft.note].filter(Boolean).join('\n\n')
@@ -5308,6 +5353,7 @@ function modalBind(course) {
               grade: draft.student.grade,
               courseIds: [course.id],
               status: 'submitted',
+              isTrial: draft.isTrial,
               notes: draft.note,
               paymentPreference: draft.paymentPreference,
               ...readFeeSelection(draft),
@@ -5561,6 +5607,23 @@ async function updateApplication(payload) {
 
   render()
   toast('申请状态已更新')
+}
+
+async function resolveTrialDecision(button) {
+  const app=S.applications.find(app=>app.id===button.dataset.trialApplication),decision=button.dataset.trialDecision
+  if(button.disabled || S.role!=='parent' || !app || !canEditChild(app.studentId) || isDeletedChild(app.studentId) || applicationHasDeletedCourse(app))return
+  if(decision==='register' && !trialRegistrationAvailable(app,S.terms.find(t=>t.id===app.termId)))return toast('学期开始满两周后可确认注册')
+  if(!window.confirm(decision==='register'?'确认注册这门课程？确认后会转为正式申请，仍需学校重新审核，通过后再安排账单。':'确认退出这门课程的试课？申请和操作记录会保留。'))return
+  button.disabled=true
+  try {
+    if(isProductionConnected){await resolveParentTrialApplication(app,decision);await refreshRemoteData()}
+    else {
+      app.status=decision==='register'?'submitted':'withdrawn';app.updatedAt=new Date().toISOString()
+      if(decision==='register'){app.trialConfirmedAt=app.updatedAt;app.trialConfirmedBy=S.user?.id;app.decidedAt=null}
+      recordDemoRequestEvent('course',app,decision==='register'?'trial_registered':'withdrawn')
+    }
+    render();toast(decision==='register'?'已确认注册，等待学校审核':'已退出试课')
+  }catch(error){toast(error.message || '暂时无法处理试课申请');button.disabled=false}
 }
 
 async function savePrivateStudentNote(button) {
